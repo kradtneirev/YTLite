@@ -1,5 +1,6 @@
 #import "YTQueueManager.h"
 #import "YTQueueViewController.h"
+#import <objc/message.h>
 
 NSString *const YTQueueDidChangeNotification = @"YTQueueDidChangeNotification";
 NSString *const YTQueueItemVideoIdKey = @"id";
@@ -241,10 +242,17 @@ static NSString *const kQueueBarKey = @"YTQueue_showQueueBar";
         YTQueueViewController *queueVC = [[YTQueueViewController alloc] init];
         UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:queueVC];
         nav.modalPresentationStyle = UIModalPresentationPageSheet;
-        if (@available(iOS 15.0, *)) {
-            UISheetPresentationController *sheet = nav.sheetPresentationController;
-            sheet.detents = @[[UISheetPresentationControllerDetent mediumDetent], [UISheetPresentationControllerDetent largeDetent]];
-            sheet.prefersGrabberVisible = YES;
+        // Half-height sheet with a grabber on iOS 15 and later (looked up at runtime, since the tweak supports iOS 13).
+        Class detentClass = NSClassFromString(@"UISheetPresentationControllerDetent");
+        SEL sheetSelector = NSSelectorFromString(@"sheetPresentationController");
+        if (detentClass && [nav respondsToSelector:sheetSelector]) {
+            id sheet = ((id (*)(id, SEL))objc_msgSend)(nav, sheetSelector);
+            id medium = ((id (*)(id, SEL))objc_msgSend)(detentClass, NSSelectorFromString(@"mediumDetent"));
+            id large = ((id (*)(id, SEL))objc_msgSend)(detentClass, NSSelectorFromString(@"largeDetent"));
+            if (sheet && medium && large) {
+                [sheet setValue:@[medium, large] forKey:@"detents"];
+                [sheet setValue:@YES forKey:@"prefersGrabberVisible"];
+            }
         }
         [top presentViewController:nav animated:YES completion:nil];
     });
