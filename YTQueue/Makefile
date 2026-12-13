@@ -7,7 +7,7 @@ endif
 DEBUG=0
 FINALPACKAGE=1
 ARCHS = arm64
-PACKAGE_VERSION = 0.4.0
+PACKAGE_VERSION = 0.4.1
 TARGET := iphone:clang:16.5:13.0
 
 include $(THEOS)/makefiles/common.mk

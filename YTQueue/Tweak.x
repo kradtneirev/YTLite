@@ -368,30 +368,62 @@ static id ytq_queueActionForSheet(id sheet) {
 
 static NSInteger const kYTQueuePlayerButtonTag = 0x59545150; // "YTQP"
 
-// Finds the top-right row of player buttons (settings, captions, autoplay) so the queue button
-// can sit just to their left, in the same container, and fade in and out with them.
-static UIView *ytq_topRightPlayerButton(UIView *overlay) {
+static BOOL ytq_isLiveView(UIView *view) {
+    return view && !view.hidden && view.alpha > 0.05 && !CGRectIsEmpty(view.bounds);
+}
+
+// The controls in the player's top-right corner (autoplay switch, cast, captions, settings),
+// as one rectangle in the overlay's coordinates. Titles and other labels are left out.
+static CGRect ytq_topRightClusterFrame(UIView *overlay) {
     CGFloat width = CGRectGetWidth(overlay.bounds);
-    UIView *best = nil;
-    CGFloat bestX = -1;
+    CGRect cluster = CGRectNull;
     NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithArray:overlay.subviews];
-    NSUInteger budget = 200;
+    NSUInteger budget = 400;
     while (queue.count > 0 && budget-- > 0) {
         UIView *view = queue.firstObject;
         [queue removeObjectAtIndex:0];
-        if (view.hidden || view.tag == kYTQueuePlayerButtonTag) continue;
-        if ([view isKindOfClass:[UIButton class]]) {
-            CGRect frame = [view convertRect:view.bounds toView:overlay];
-            if (CGRectGetMinY(frame) < 80.0 && CGRectGetMaxX(frame) > width - 140.0
-                && CGRectGetWidth(frame) < 80.0 && CGRectGetHeight(frame) < 80.0 && CGRectGetMaxX(frame) > bestX) {
-                best = view;
-                bestX = CGRectGetMaxX(frame);
-            }
-            continue;
+        if (!ytq_isLiveView(view) || view.tag == kYTQueuePlayerButtonTag) continue;
+        if ([view isKindOfClass:[UILabel class]]) continue;
+        CGRect frame = [view convertRect:view.bounds toView:overlay];
+        BOOL controlSized = CGRectGetWidth(frame) <= 90.0 && CGRectGetHeight(frame) >= 16.0 && CGRectGetHeight(frame) <= 70.0;
+        BOOL inCorner = CGRectGetMaxY(frame) < 110.0 && CGRectGetMinX(frame) > width * 0.45;
+        if (controlSized && inCorner && ([view isKindOfClass:[UIControl class]] || view.subviews.count == 0 || [view isKindOfClass:[UIImageView class]])) {
+            cluster = CGRectUnion(cluster, frame);
+            if ([view isKindOfClass:[UIControl class]]) continue;
         }
         [queue addObjectsFromArray:view.subviews];
     }
-    return best;
+    return cluster;
+}
+
+// The full-screen action bar (like, dislike, comments, save, share, …) as a rectangle in the
+// overlay's coordinates, or CGRectNull when it isn't on screen.
+static CGRect ytq_fullscreenActionBarFrame(UIView *overlay) {
+    UIWindow *window = overlay.window;
+    if (!window) return CGRectNull;
+    UIView *root = overlay;
+    for (int i = 0; i < 8 && root.superview && root.superview != window; i++) root = root.superview;
+
+    CGRect bar = CGRectNull;
+    CGFloat height = CGRectGetHeight(window.bounds);
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:root];
+    NSUInteger budget = 1500;
+    while (queue.count > 0 && budget-- > 0) {
+        UIView *view = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        if (!ytq_isLiveView(view) || view.tag == kYTQueuePlayerButtonTag) continue;
+        NSString *name = NSStringFromClass([view class]);
+        if ([name containsString:@"FullscreenEngagementActionBar"] || [name containsString:@"FullscreenActions"]) {
+            CGRect frame = [view convertRect:view.bounds toView:window];
+            if (CGRectGetMinY(frame) > height * 0.6 && CGRectGetHeight(frame) < 120.0) {
+                bar = CGRectUnion(bar, frame);
+                continue;
+            }
+        }
+        [queue addObjectsFromArray:view.subviews];
+    }
+    if (CGRectIsNull(bar)) return bar;
+    return [window convertRect:bar toView:overlay];
 }
 
 static void ytq_layoutPlayerQueueButton(YTMainAppControlsOverlayView *overlay) {
@@ -401,7 +433,7 @@ static void ytq_layoutPlayerQueueButton(YTMainAppControlsOverlayView *overlay) {
     BOOL wanted = [YTQueueManager sharedManager].showPlayerButtonEnabled
         && (!player || ytq_isMainWatchPlayer(player) || player == ytq_mainPlayer);
 
-    if (!wanted) {
+    if (!wanted || !overlay.window) {
         button.hidden = YES;
         return;
     }
@@ -409,53 +441,56 @@ static void ytq_layoutPlayerQueueButton(YTMainAppControlsOverlayView *overlay) {
     if (!button) {
         button = [UIButton buttonWithType:UIButtonTypeSystem];
         button.tag = kYTQueuePlayerButtonTag;
-        UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightSemibold];
+        UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:19 weight:UIImageSymbolWeightSemibold];
         [button setImage:[UIImage systemImageNamed:@"list.bullet" withConfiguration:config] forState:UIControlStateNormal];
         button.tintColor = [UIColor whiteColor];
-        button.layer.shadowColor = [UIColor blackColor].CGColor;
-        button.layer.shadowOpacity = 0.4;
-        button.layer.shadowRadius = 2.0;
-        button.layer.shadowOffset = CGSizeZero;
+        button.layer.cornerRadius = 22.0;
         button.accessibilityLabel = @"YTQueue";
         [button addTarget:[YTQueueManager sharedManager] action:@selector(presentQueue) forControlEvents:UIControlEventTouchUpInside];
         overlay.ytq_queueButton = button;
     }
 
-    UIView *reference = ytq_topRightPlayerButton(overlay);
-    UIView *host = reference.superview ?: overlay;
-    CGFloat size = 40.0;
-    CGRect frame;
-    if (reference) {
-        // Left of the leftmost button in the same row.
-        CGFloat leftmost = CGRectGetMinX(reference.frame);
-        for (UIView *sibling in host.subviews) {
-            if (sibling == button || sibling.hidden || ![sibling isKindOfClass:[UIButton class]]) continue;
-            if (fabs(CGRectGetMidY(sibling.frame) - CGRectGetMidY(reference.frame)) < 8.0) leftmost = MIN(leftmost, CGRectGetMinX(sibling.frame));
+    CGRect bounds = overlay.bounds;
+    BOOL fullscreen = CGRectGetWidth(bounds) > CGRectGetHeight(bounds) && CGRectGetWidth(bounds) >= CGRectGetWidth(overlay.window.bounds) - 1.0;
+    CGFloat size = 44.0;
+    CGRect frame = CGRectNull;
+
+    if (fullscreen) {
+        // Its own round button right after the action bar, in the empty space before "More videos".
+        CGRect bar = ytq_fullscreenActionBarFrame(overlay);
+        CGRect candidate = CGRectIsNull(bar) ? CGRectNull : CGRectMake(CGRectGetMaxX(bar) + 12.0, CGRectGetMidY(bar) - size / 2.0, size, size);
+        // Outside the overlay a button shows but gets no taps, so only use the spot when it fits.
+        if (!CGRectIsNull(bar) && CGRectContainsRect(bounds, candidate) && CGRectGetMaxX(candidate) < CGRectGetWidth(bounds) * 0.7) {
+            frame = candidate;
         }
-        frame = CGRectMake(leftmost - size, CGRectGetMidY(reference.frame) - size / 2.0, size, size);
-        if (!CGRectContainsRect(host.bounds, frame)) {
-            // Outside its container a button shows but gets no taps, so use the overlay itself.
-            host = overlay;
-            CGRect referenceFrame = [reference convertRect:reference.bounds toView:overlay];
-            frame = CGRectMake(CGRectGetMinX(referenceFrame) - size * 2.0, CGRectGetMidY(referenceFrame) - size / 2.0, size, size);
-        }
-    } else {
-        frame = CGRectMake(CGRectGetWidth(overlay.bounds) - size * 4.0, 8.0, size, size);
     }
 
-    if (button.superview != host) {
+    if (CGRectIsNull(frame)) {
+        // Its own spot left of the top-right controls, with a gap so it doesn't touch them.
+        CGRect cluster = ytq_topRightClusterFrame(overlay);
+        if (!CGRectIsNull(cluster)) {
+            frame = CGRectMake(CGRectGetMinX(cluster) - 16.0 - size, CGRectGetMidY(cluster) - size / 2.0, size, size);
+        } else {
+            frame = CGRectMake(CGRectGetWidth(bounds) - 220.0, 8.0, size, size);
+        }
+    }
+
+    BOOL round = fullscreen && CGRectGetMinY(frame) > CGRectGetHeight(bounds) * 0.5;
+    button.backgroundColor = round ? [UIColor colorWithWhite:0.15 alpha:0.75] : [UIColor clearColor];
+    button.layer.shadowColor = [UIColor blackColor].CGColor;
+    button.layer.shadowOpacity = round ? 0.0 : 0.4;
+    button.layer.shadowRadius = 2.0;
+    button.layer.shadowOffset = CGSizeZero;
+
+    if (button.superview != overlay) {
         [button removeFromSuperview];
-        [host addSubview:button];
+        [overlay addSubview:button];
     }
     if (!CGRectEqualToRect(button.frame, frame)) button.frame = frame;
-    if (host == overlay) {
-        BOOL visible = ![overlay respondsToSelector:@selector(isOverlayVisible)] || [overlay isOverlayVisible];
-        button.alpha = visible ? 1.0 : 0.0;
-    } else {
-        button.alpha = 1.0;
-    }
+    BOOL visible = ![overlay respondsToSelector:@selector(isOverlayVisible)] || [overlay isOverlayVisible];
+    button.alpha = visible ? 1.0 : 0.0;
     button.hidden = NO;
-    [host bringSubviewToFront:button];
+    [overlay bringSubviewToFront:button];
 }
 
 %hook YTMainAppControlsOverlayView
