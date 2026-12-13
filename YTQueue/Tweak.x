@@ -55,13 +55,8 @@
 @interface YTWatchView : UIView
 @end
 
-@interface YTRightNavigationButtons : UIView
-@property (nonatomic, strong) UIButton *ytq_queueButton;
-@end
-
 #pragma mark - Helpers
 
-static NSInteger const kYTQueueButtonTag = 0x59545155; // "YTQU"
 
 static __weak YTPlayerViewController *ytq_mainPlayer;
 static NSString *ytq_armedVideoId;    // video that has played far enough from its end to count as "watched to the end"
@@ -195,78 +190,6 @@ static void ytq_handlePasteboardChange(void) {
 }
 %end
 
-// Queue button in the top bar, to the left of the cast, notification and search buttons.
-// It goes in a parent view that covers its spot and is brought to the front, because a button
-// that hangs outside YTRightNavigationButtons' own bounds shows but doesn't get taps.
-static UIView *ytq_hostForRect(UIView *start, CGRect rectInStart) {
-    UIView *host = start.superview;
-    for (int i = 0; host && i < 5; i++) {
-        CGRect rect = [start convertRect:rectInStart toView:host];
-        if (CGRectContainsRect(host.bounds, rect) || !host.superview) return host;
-        host = host.superview;
-    }
-    return start.superview;
-}
-
-%hook YTRightNavigationButtons
-%property (nonatomic, strong) UIButton *ytq_queueButton;
-
-- (void)layoutSubviews {
-    %orig;
-
-    UIButton *queueButton = self.ytq_queueButton;
-    if (!queueButton) {
-        queueButton = [UIButton buttonWithType:UIButtonTypeSystem];
-        queueButton.tag = kYTQueueButtonTag;
-        UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:19 weight:UIImageSymbolWeightRegular];
-        [queueButton setImage:[UIImage systemImageNamed:@"list.bullet" withConfiguration:config] forState:UIControlStateNormal];
-        queueButton.tintColor = [UIColor labelColor];
-        queueButton.accessibilityLabel = @"Queue";
-        [queueButton addTarget:[YTQueueManager sharedManager] action:@selector(presentQueue) forControlEvents:UIControlEventTouchUpInside];
-        self.ytq_queueButton = queueButton;
-    }
-
-    if (!self.superview || !self.window) {
-        [queueButton removeFromSuperview];
-        return;
-    }
-
-    CGFloat leftmost = CGRectGetWidth(self.bounds);
-    for (UIView *subview in self.subviews) {
-        if (subview == queueButton || subview.hidden || subview.alpha < 0.01 || CGRectIsEmpty(subview.frame)) continue;
-        leftmost = MIN(leftmost, CGRectGetMinX(subview.frame));
-    }
-
-    CGFloat size = 40.0;
-    CGRect frameInSelf = CGRectMake(leftmost - size, (CGRectGetHeight(self.bounds) - size) / 2.0, size, size);
-    UIView *host = ytq_hostForRect(self, frameInSelf);
-    if (!host) return;
-
-    if (queueButton.superview != host) {
-        [queueButton removeFromSuperview];
-        [host addSubview:queueButton];
-    }
-    queueButton.frame = [self convertRect:frameInSelf toView:host];
-    queueButton.hidden = self.hidden;
-    queueButton.alpha = self.alpha;
-    [host bringSubviewToFront:queueButton];
-}
-
-- (void)setHidden:(BOOL)hidden {
-    %orig;
-    self.ytq_queueButton.hidden = hidden;
-}
-
-- (void)setAlpha:(CGFloat)alpha {
-    %orig;
-    self.ytq_queueButton.alpha = alpha;
-}
-
-- (void)willMoveToSuperview:(UIView *)newSuperview {
-    %orig;
-    if (!newSuperview) [self.ytq_queueButton removeFromSuperview];
-}
-%end
 
 #pragma mark - "Add to YTQueue" in a video's menu
 
@@ -434,7 +357,7 @@ static id ytq_queueActionForSheet(id sheet) {
     %orig;
 }
 
-// Backup way in, in case the top bar button isn't visible in a YouTube version.
+// Another way to open the queue from anywhere.
 - (void)motionEnded:(UIEventSubtype)motion withEvent:(UIEvent *)event {
     %orig;
     if (motion == UIEventSubtypeMotionShake && [YTQueueManager sharedManager].shakeToOpenEnabled) {
