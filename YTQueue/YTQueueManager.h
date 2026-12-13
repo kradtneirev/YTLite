@@ -22,6 +22,7 @@ extern NSString *const YTQueueItemTitleKey;   // NSString, may be missing until 
 @property (nonatomic, assign) BOOL addCopiedLinksEnabled; // copying a video link inside YouTube adds it (default YES)
 @property (nonatomic, assign) BOOL shakeToOpenEnabled;    // shaking the phone opens the queue (default YES)
 @property (nonatomic, assign) BOOL showQueueBarEnabled;   // queue bar above the tab bar and mini player (default YES)
+@property (nonatomic, assign) BOOL showPlayerButtonEnabled; // queue button on the player, also in full screen (default YES)
 @property (nonatomic, assign) BOOL showWatchPanelEnabled; // queue panel right under the player on the watch page (default YES)
 
 // Set by the tweak: returns @{id, title} for the video in the main player, or nil.

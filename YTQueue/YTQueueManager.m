@@ -12,6 +12,7 @@ static NSString *const kAddCopiedKey = @"YTQueue_addCopiedLinks";
 static NSString *const kShakeKey = @"YTQueue_shakeToOpen";
 static NSString *const kQueueBarKey = @"YTQueue_showQueueBar";
 static NSString *const kWatchPanelKey = @"YTQueue_showWatchPanel";
+static NSString *const kPlayerButtonKey = @"YTQueue_showPlayerButton";
 
 @interface YTQueueToastEvent : NSObject
 + (instancetype)eventWithMessage:(NSString *)message firstResponder:(id)firstResponder;
@@ -38,7 +39,7 @@ static NSString *const kWatchPanelKey = @"YTQueue_showWatchPanel";
 - (instancetype)init {
     if ((self = [super init])) {
         NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-        [defaults registerDefaults:@{kAutoPlayKey: @YES, kAddCopiedKey: @YES, kShakeKey: @YES, kQueueBarKey: @YES, kWatchPanelKey: @YES}];
+        [defaults registerDefaults:@{kAutoPlayKey: @YES, kAddCopiedKey: @YES, kShakeKey: @YES, kQueueBarKey: @YES, kWatchPanelKey: @YES, kPlayerButtonKey: @YES}];
 
         _items = [NSMutableArray array];
         NSArray *saved = [defaults arrayForKey:kItemsKey];
@@ -64,6 +65,8 @@ static NSString *const kWatchPanelKey = @"YTQueue_showWatchPanel";
 
 - (BOOL)showQueueBarEnabled { return [[NSUserDefaults standardUserDefaults] boolForKey:kQueueBarKey]; }
 - (void)setShowQueueBarEnabled:(BOOL)enabled { [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kQueueBarKey]; [self notify]; }
+- (BOOL)showPlayerButtonEnabled { return [[NSUserDefaults standardUserDefaults] boolForKey:kPlayerButtonKey]; }
+- (void)setShowPlayerButtonEnabled:(BOOL)enabled { [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kPlayerButtonKey]; [self notify]; }
 - (BOOL)showWatchPanelEnabled { return [[NSUserDefaults standardUserDefaults] boolForKey:kWatchPanelKey]; }
 - (void)setShowWatchPanelEnabled:(BOOL)enabled { [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kWatchPanelKey]; [self notify]; }
 

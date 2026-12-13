@@ -55,6 +55,11 @@
 @interface YTWatchView : UIView
 @end
 
+@interface YTMainAppControlsOverlayView : UIView
+@property (nonatomic, strong) UIButton *ytq_queueButton;
+- (BOOL)isOverlayVisible;
+@end
+
 #pragma mark - Helpers
 
 
@@ -169,11 +174,8 @@ static void ytq_handlePasteboardChange(void) {
     YTPlayerViewController *player = ytq_mainPlayer;
     if (player && [ytq_contentVideoId(player) isEqualToString:videoId]) return;
 
-    if ([manager addVideoId:videoId title:nil]) {
-        [manager showToast:[NSString stringWithFormat:@"Added to queue (%lu)", (unsigned long)manager.count]];
-    } else if ([manager containsVideoId:videoId]) {
-        [manager showToast:@"Already in your queue"];
-    }
+    // No toast: the queue bar and the panel under the video already show the new count.
+    [manager addVideoId:videoId title:nil];
 }
 
 #pragma mark - Hooks
@@ -316,12 +318,8 @@ static id ytq_queueActionForSheet(id sheet) {
     ytq_touchTime = 0;
 
     return [actionClass actionWithTitle:@"Add to YTQueue" iconImage:ytq_menuIcon() style:0 handler:^(YTActionSheetAction *action) {
-        YTQueueManager *manager = [YTQueueManager sharedManager];
-        if ([manager addVideoId:videoId title:nil]) {
-            [manager showToast:[NSString stringWithFormat:@"Added to YTQueue (%lu)", (unsigned long)manager.count]];
-        } else {
-            [manager showToast:@"Already in YTQueue"];
-        }
+        // No toast: the queue bar and the panel under the video already show the new count.
+        [[YTQueueManager sharedManager] addVideoId:videoId title:nil];
     }];
 }
 
@@ -362,6 +360,117 @@ static id ytq_queueActionForSheet(id sheet) {
     %orig;
     if (motion == UIEventSubtypeMotionShake && [YTQueueManager sharedManager].shakeToOpenEnabled) {
         [[YTQueueManager sharedManager] presentQueue];
+    }
+}
+%end
+
+#pragma mark - Queue button on the player (works in full screen too)
+
+static NSInteger const kYTQueuePlayerButtonTag = 0x59545150; // "YTQP"
+
+// Finds the top-right row of player buttons (settings, captions, autoplay) so the queue button
+// can sit just to their left, in the same container, and fade in and out with them.
+static UIView *ytq_topRightPlayerButton(UIView *overlay) {
+    CGFloat width = CGRectGetWidth(overlay.bounds);
+    UIView *best = nil;
+    CGFloat bestX = -1;
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithArray:overlay.subviews];
+    NSUInteger budget = 200;
+    while (queue.count > 0 && budget-- > 0) {
+        UIView *view = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        if (view.hidden || view.tag == kYTQueuePlayerButtonTag) continue;
+        if ([view isKindOfClass:[UIButton class]]) {
+            CGRect frame = [view convertRect:view.bounds toView:overlay];
+            if (CGRectGetMinY(frame) < 80.0 && CGRectGetMaxX(frame) > width - 140.0
+                && CGRectGetWidth(frame) < 80.0 && CGRectGetHeight(frame) < 80.0 && CGRectGetMaxX(frame) > bestX) {
+                best = view;
+                bestX = CGRectGetMaxX(frame);
+            }
+            continue;
+        }
+        [queue addObjectsFromArray:view.subviews];
+    }
+    return best;
+}
+
+static void ytq_layoutPlayerQueueButton(YTMainAppControlsOverlayView *overlay) {
+    UIButton *button = overlay.ytq_queueButton;
+    YTPlayerViewController *player = nil;
+    @try { player = [overlay valueForKey:@"playerViewController"]; } @catch (NSException *e) {}
+    BOOL wanted = [YTQueueManager sharedManager].showPlayerButtonEnabled
+        && (!player || ytq_isMainWatchPlayer(player) || player == ytq_mainPlayer);
+
+    if (!wanted) {
+        button.hidden = YES;
+        return;
+    }
+
+    if (!button) {
+        button = [UIButton buttonWithType:UIButtonTypeSystem];
+        button.tag = kYTQueuePlayerButtonTag;
+        UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightSemibold];
+        [button setImage:[UIImage systemImageNamed:@"list.bullet" withConfiguration:config] forState:UIControlStateNormal];
+        button.tintColor = [UIColor whiteColor];
+        button.layer.shadowColor = [UIColor blackColor].CGColor;
+        button.layer.shadowOpacity = 0.4;
+        button.layer.shadowRadius = 2.0;
+        button.layer.shadowOffset = CGSizeZero;
+        button.accessibilityLabel = @"YTQueue";
+        [button addTarget:[YTQueueManager sharedManager] action:@selector(presentQueue) forControlEvents:UIControlEventTouchUpInside];
+        overlay.ytq_queueButton = button;
+    }
+
+    UIView *reference = ytq_topRightPlayerButton(overlay);
+    UIView *host = reference.superview ?: overlay;
+    CGFloat size = 40.0;
+    CGRect frame;
+    if (reference) {
+        // Left of the leftmost button in the same row.
+        CGFloat leftmost = CGRectGetMinX(reference.frame);
+        for (UIView *sibling in host.subviews) {
+            if (sibling == button || sibling.hidden || ![sibling isKindOfClass:[UIButton class]]) continue;
+            if (fabs(CGRectGetMidY(sibling.frame) - CGRectGetMidY(reference.frame)) < 8.0) leftmost = MIN(leftmost, CGRectGetMinX(sibling.frame));
+        }
+        frame = CGRectMake(leftmost - size, CGRectGetMidY(reference.frame) - size / 2.0, size, size);
+        if (!CGRectContainsRect(host.bounds, frame)) {
+            // Outside its container a button shows but gets no taps, so use the overlay itself.
+            host = overlay;
+            CGRect referenceFrame = [reference convertRect:reference.bounds toView:overlay];
+            frame = CGRectMake(CGRectGetMinX(referenceFrame) - size * 2.0, CGRectGetMidY(referenceFrame) - size / 2.0, size, size);
+        }
+    } else {
+        frame = CGRectMake(CGRectGetWidth(overlay.bounds) - size * 4.0, 8.0, size, size);
+    }
+
+    if (button.superview != host) {
+        [button removeFromSuperview];
+        [host addSubview:button];
+    }
+    if (!CGRectEqualToRect(button.frame, frame)) button.frame = frame;
+    if (host == overlay) {
+        BOOL visible = ![overlay respondsToSelector:@selector(isOverlayVisible)] || [overlay isOverlayVisible];
+        button.alpha = visible ? 1.0 : 0.0;
+    } else {
+        button.alpha = 1.0;
+    }
+    button.hidden = NO;
+    [host bringSubviewToFront:button];
+}
+
+%hook YTMainAppControlsOverlayView
+%property (nonatomic, strong) UIButton *ytq_queueButton;
+
+- (void)layoutSubviews {
+    %orig;
+    ytq_layoutPlayerQueueButton(self);
+}
+
+- (void)setOverlayVisible:(BOOL)visible {
+    %orig;
+    UIButton *button = self.ytq_queueButton;
+    if (button && button.superview == self) {
+        [UIView animateWithDuration:0.2 animations:^{ button.alpha = visible ? 1.0 : 0.0; }];
     }
 }
 %end
@@ -407,6 +516,17 @@ static void ytq_layoutQueueBar(void) {
         if (CGRectGetMinY(miniFrame) < bottom && CGRectGetMaxY(miniFrame) <= bottom + 2 && CGRectGetHeight(miniFrame) < 200) {
             bottom = CGRectGetMinY(miniFrame);
         }
+    }
+
+    // Newer YouTube versions shrink the player itself into a floating mini player in a corner.
+    // Keep the bar above it so neither covers the other.
+    YTPlayerViewController *player = ytq_mainPlayer;
+    UIView *playerView = player.isViewLoaded ? player.view : nil;
+    if (ytq_isShowing(playerView) && playerView.window == host.window) {
+        CGRect playerFrame = [playerView convertRect:playerView.bounds toView:host];
+        BOOL floating = CGRectGetWidth(playerFrame) < CGRectGetWidth(host.bounds) * 0.75
+            && CGRectGetMaxY(playerFrame) > CGRectGetHeight(host.bounds) * 0.5;
+        if (floating && CGRectGetMinY(playerFrame) - 8.0 < bottom) bottom = CGRectGetMinY(playerFrame) - 8.0;
     }
 
     CGFloat height = 52.0;
