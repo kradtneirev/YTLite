@@ -582,6 +582,67 @@ static void ytq_layoutWatchPanel(UIView *watch) {
     busy = NO;
 }
 
+static void *kYTQueueInsetKey = &kYTQueueInsetKey; // per scroll view: @[inset we added, top inset we set]
+static __weak UIScrollView *ytq_insetScrollView;
+
+// Gives a scroll view `extra` points of empty space at the top of its content (0 takes ours away),
+// so its content starts below the panel instead of under it.
+static void ytq_setExtraTopInset(UIScrollView *scrollView, CGFloat extra) {
+    if (!scrollView) return;
+    NSArray<NSNumber *> *saved = objc_getAssociatedObject(scrollView, kYTQueueInsetKey);
+    UIEdgeInsets inset = scrollView.contentInset;
+    CGFloat added = 0;
+    // If YouTube changed the inset since we last set it, its new value is the base.
+    if (saved.count == 2 && fabs(inset.top - saved[1].doubleValue) < 0.5) added = saved[0].doubleValue;
+    CGFloat base = inset.top - added;
+    if (fabs(added - extra) < 0.5) return;
+
+    BOOL atTop = scrollView.contentOffset.y <= -inset.top + 1.0;
+    inset.top = base + extra;
+    scrollView.contentInset = inset;
+    UIEdgeInsets indicators = scrollView.scrollIndicatorInsets;
+    indicators.top = MAX(0, indicators.top - added + extra);
+    scrollView.scrollIndicatorInsets = indicators;
+    if (atTop) scrollView.contentOffset = CGPointMake(scrollView.contentOffset.x, -inset.top);
+
+    if (extra > 0) objc_setAssociatedObject(scrollView, kYTQueueInsetKey, @[@(extra), @(inset.top)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    else objc_setAssociatedObject(scrollView, kYTQueueInsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+// Finds the watch page's main scroll view (video info, comments, related videos) under the player.
+static UIScrollView *ytq_contentScrollView(UIView *watch, UIView *player, CGFloat playerBottom, UIView **topLevel) {
+    UIScrollView *best = nil;
+    CGFloat bestArea = 0;
+    UIView *bestTop = nil;
+    CGFloat watchWidth = CGRectGetWidth(watch.bounds);
+    for (UIView *child in watch.subviews) {
+        if (child == player || child == ytq_watchPanel || !ytq_isShowing(child)) continue;
+        NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:child];
+        NSMutableArray<NSNumber *> *depths = [NSMutableArray arrayWithObject:@0];
+        NSUInteger budget = 300;
+        while (queue.count > 0 && budget-- > 0) {
+            UIView *view = queue.firstObject; [queue removeObjectAtIndex:0];
+            NSInteger depth = depths.firstObject.integerValue; [depths removeObjectAtIndex:0];
+            if (!ytq_isShowing(view)) continue;
+            if ([view isKindOfClass:[UIScrollView class]]) {
+                CGRect frame = [view convertRect:view.bounds toView:watch];
+                UIScrollView *scrollView = (UIScrollView *)view;
+                BOOL vertical = scrollView.contentSize.height > CGRectGetHeight(scrollView.bounds) * 0.5 || scrollView.alwaysBounceVertical;
+                if (vertical && fabs(CGRectGetWidth(frame) - watchWidth) < 2.0
+                    && CGRectGetMinY(frame) <= playerBottom + 2.0 && CGRectGetMaxY(frame) > playerBottom + 200.0) {
+                    CGFloat area = CGRectGetWidth(frame) * CGRectGetHeight(frame);
+                    if (area > bestArea) { bestArea = area; best = scrollView; bestTop = child; }
+                }
+                continue; // don't look inside scroll views (cells, carousels)
+            }
+            if (depth >= 6) continue;
+            for (UIView *sub in view.subviews) { [queue addObject:sub]; [depths addObject:@(depth + 1)]; }
+        }
+    }
+    if (topLevel) *topLevel = bestTop;
+    return best;
+}
+
 static void ytq_layoutWatchPanelNow(UIView *watch) {
     YTQueueManager *manager = [YTQueueManager sharedManager];
     UIView *player = ytq_playerViewIn(watch);
@@ -623,13 +684,28 @@ static void ytq_layoutWatchPanelNow(UIView *watch) {
         if (ytq_shiftContentView(view, playerBottom, height) && !view.hidden) topShifted = view;
     }
 
+    // When YouTube's content doesn't sit right under the player as its own view (it often starts
+    // behind the player and scrolls under it), push the content down with the scroll view's inset.
+    UIView *insetTop = nil;
+    UIScrollView *scrollView = nil;
+    if (player && !topShifted) scrollView = ytq_contentScrollView(watch, player, playerBottom, &insetTop);
+    UIScrollView *previous = ytq_insetScrollView;
+    if (previous && previous != scrollView) ytq_setExtraTopInset(previous, 0);
+    if (scrollView) {
+        ytq_setExtraTopInset(scrollView, height);
+        ytq_insetScrollView = height > 0 ? scrollView : nil;
+    } else {
+        ytq_insetScrollView = nil;
+    }
+
     if (!wanted) {
         ytq_watchPanel.hidden = YES;
         return;
     }
 
+    UIView *below = topShifted ?: insetTop;
     if (ytq_watchPanel.superview != watch) [ytq_watchPanel removeFromSuperview];
-    if (topShifted) [watch insertSubview:ytq_watchPanel aboveSubview:topShifted];
+    if (below) [watch insertSubview:ytq_watchPanel aboveSubview:below];
     else if (ytq_watchPanel.superview != watch) [watch insertSubview:ytq_watchPanel belowSubview:player];
 
     CGRect frame = CGRectMake(CGRectGetMinX(playerFrame), playerBottom, CGRectGetWidth(playerFrame), height);
