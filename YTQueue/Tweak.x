@@ -367,6 +367,7 @@ static id ytq_queueActionForSheet(id sheet) {
 #pragma mark - Queue button on the player (works in full screen too)
 
 static NSInteger const kYTQueuePlayerButtonTag = 0x59545150; // "YTQP"
+static void *kYTQueuePlayerButtonSpotKey = &kYTQueuePlayerButtonSpotKey; // per overlay: @[size, frame]
 
 static BOOL ytq_isLiveView(UIView *view) {
     return view && !view.hidden && view.alpha > 0.05 && !CGRectIsEmpty(view.bounds);
@@ -415,7 +416,10 @@ static CGRect ytq_fullscreenActionBarFrame(UIView *overlay) {
         NSString *name = NSStringFromClass([view class]);
         if ([name containsString:@"FullscreenEngagementActionBar"] || [name containsString:@"FullscreenActions"]) {
             CGRect frame = [view convertRect:view.bounds toView:window];
-            if (CGRectGetMinY(frame) > height * 0.6 && CGRectGetHeight(frame) < 120.0) {
+            // Only the bar on the left (like, comments, share); YouTube's buttons on the right
+            // (play next, cast to TV) can use the same classes.
+            if (CGRectGetMinY(frame) > height * 0.6 && CGRectGetHeight(frame) < 120.0
+                && CGRectGetMinX(frame) < CGRectGetWidth(window.bounds) * 0.4 && CGRectGetMaxX(frame) < CGRectGetWidth(window.bounds) * 0.6) {
                 bar = CGRectUnion(bar, frame);
                 continue;
             }
@@ -454,14 +458,27 @@ static void ytq_layoutPlayerQueueButton(YTMainAppControlsOverlayView *overlay) {
     BOOL fullscreen = CGRectGetWidth(bounds) > CGRectGetHeight(bounds) && CGRectGetWidth(bounds) >= CGRectGetWidth(overlay.window.bounds) - 1.0;
     CGFloat size = 44.0;
     CGRect frame = CGRectNull;
+    BOOL controlsShowing = ![overlay respondsToSelector:@selector(isOverlayVisible)] || [overlay isOverlayVisible];
 
-    if (fullscreen) {
+    // Work the spot out once for each player size (portrait, full screen) while the controls show,
+    // then keep it, so it doesn't move each time the controls come and go.
+    NSArray<NSValue *> *saved = objc_getAssociatedObject(overlay, kYTQueuePlayerButtonSpotKey);
+    if (saved.count == 2 && CGSizeEqualToSize(saved[0].CGSizeValue, bounds.size)) {
+        frame = saved[1].CGRectValue;
+    } else if (!controlsShowing && button.superview == overlay && !button.hidden) {
+        frame = button.frame; // wait for the controls to show before working it out
+    }
+    BOOL computed = CGRectIsNull(frame);
+    BOOL usedBar = NO;
+
+    if (computed && fullscreen) {
         // Its own round button right after the action bar, in the empty space before "More videos".
         CGRect bar = ytq_fullscreenActionBarFrame(overlay);
         CGRect candidate = CGRectIsNull(bar) ? CGRectNull : CGRectMake(CGRectGetMaxX(bar) + 12.0, CGRectGetMidY(bar) - size / 2.0, size, size);
         // Outside the overlay a button shows but gets no taps, so only use the spot when it fits.
         if (!CGRectIsNull(bar) && CGRectContainsRect(bounds, candidate) && CGRectGetMaxX(candidate) < CGRectGetWidth(bounds) * 0.7) {
             frame = candidate;
+            usedBar = YES;
         }
     }
 
@@ -473,6 +490,11 @@ static void ytq_layoutPlayerQueueButton(YTMainAppControlsOverlayView *overlay) {
         } else {
             frame = CGRectMake(CGRectGetWidth(bounds) - 220.0, 8.0, size, size);
         }
+    }
+    // In full screen, keep trying until the action bar is found, since it can lay out a bit later.
+    if (computed && controlsShowing && (!fullscreen || usedBar)) {
+        objc_setAssociatedObject(overlay, kYTQueuePlayerButtonSpotKey,
+            @[[NSValue valueWithCGSize:bounds.size], [NSValue valueWithCGRect:frame]], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
     BOOL round = fullscreen && CGRectGetMinY(frame) > CGRectGetHeight(bounds) * 0.5;
