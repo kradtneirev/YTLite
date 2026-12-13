@@ -41,6 +41,15 @@
 @property (nonatomic, readonly) NSString *contentVideoID;
 - (BOOL)isPlayingAd;
 - (BOOL)isInlinePlaybackActive;
+- (CGFloat)currentVideoMediaTime;
+- (CGFloat)currentVideoTotalMediaTime;
+@end
+
+// YouTube's own in-app navigation (resolved at runtime): opens a watch page without a link.
+@interface NSObject (YTQueueCommands)
++ (id)watchNavigationEndpointWithVideoID:(NSString *)videoID;
++ (id)eventWithCommand:(id)command fromView:(UIView *)view entry:(id)entry sendClick:(BOOL)sendClick firstResponder:(id)firstResponder;
+- (void)send;
 @end
 
 @interface YTPivotBarView : UIView
@@ -113,21 +122,45 @@ static BOOL ytq_isAdOrLive(YTPlayerViewController *player, YTSingleVideoControll
     return NO;
 }
 
-// Called on every player time update. When the main video reaches its end and the queue has
-// videos, the first queued video is opened. It fires half a second before the end so it runs
-// before YouTube's own autoplay picks something else.
-static void ytq_checkForVideoEnd(YTPlayerViewController *player, YTSingleVideoController *video, YTSingleVideoTime *time) {
+static NSString *ytq_lastTickVideoId;      // video the main player showed on the last update
+static CGFloat ytq_lastTickRemaining = 1e9; // seconds left in it then
+
+// Called on every player time update, and twice a second from a timer as a backup (the app gets
+// few updates in the background, and seeking straight to the end can skip the last ones).
+// When the main video reaches its end and the queue has videos, the first queued video is opened.
+static void ytq_handlePlayerTime(YTPlayerViewController *player, BOOL adOrLive, CGFloat now, CGFloat total) {
     if (!ytq_isMainWatchPlayer(player)) return;
     ytq_mainPlayer = player;
 
     YTQueueManager *manager = [YTQueueManager sharedManager];
-    if (!manager.autoPlayEnabled || manager.count == 0) return;
-    if (ytq_isAdOrLive(player, video)) return;
-
     NSString *currentId = ytq_contentVideoId(player);
-    CGFloat total = video.totalMediaTime;
-    CGFloat now = time.time;
-    if (currentId.length == 0 || total < 2.0) return;
+    if (currentId.length == 0) return;
+
+    // The video YTQueue opened is playing: now it leaves the queue.
+    if (manager.pendingVideoId && [currentId isEqualToString:manager.pendingVideoId]) {
+        [manager confirmPlaybackOfVideoId:currentId];
+        ytq_finishedVideoId = nil;
+    }
+
+    // A new video started right as the last one ended, and it isn't ours: YouTube's own autoplay
+    // got there first (this happens in the background). Switch to the queue.
+    if (ytq_lastTickVideoId && ![ytq_lastTickVideoId isEqualToString:currentId]) {
+        NSString *previous = ytq_lastTickVideoId;
+        BOOL previousEnded = ytq_lastTickRemaining < 3.0 && [ytq_armedVideoId isEqualToString:previous]
+            && ![ytq_finishedVideoId isEqualToString:previous];
+        ytq_lastTickVideoId = currentId;
+        ytq_lastTickRemaining = 1e9;
+        if (previousEnded && manager.autoPlayEnabled && manager.count > 0 && !manager.pendingVideoId
+            && ![manager containsVideoId:currentId]) {
+            ytq_finishedVideoId = previous;
+            [manager playNext];
+            return;
+        }
+    }
+    ytq_lastTickVideoId = currentId;
+
+    if (adOrLive || total < 2.0 || now < 0) return;
+    ytq_lastTickRemaining = total - now;
 
     // Arm once the video has played somewhere before its last few seconds, so a video that
     // opens right at its end (or a live stream sitting at its live edge) never triggers.
@@ -137,18 +170,63 @@ static void ytq_checkForVideoEnd(YTPlayerViewController *player, YTSingleVideoCo
         return;
     }
 
-    if (now < total - 0.5) return;
+    // Fire a moment before the end, so it runs before YouTube's own autoplay picks something else.
+    if (now < total - 1.0) return;
     if (![ytq_armedVideoId isEqualToString:currentId]) return;
     if ([ytq_finishedVideoId isEqualToString:currentId]) return;
+    if (!manager.autoPlayEnabled || manager.count == 0 || manager.pendingVideoId) return;
     ytq_finishedVideoId = currentId;
 
-    NSDictionary *next = [manager popNextItem];
-    while (next && [next[YTQueueItemVideoIdKey] isEqualToString:currentId]) next = [manager popNextItem];
-    if (!next) return;
+    // The video that just ended doesn't need to stay queued.
+    while (manager.count > 0 && [manager.items.firstObject[YTQueueItemVideoIdKey] isEqualToString:currentId]) {
+        [manager removeItemAtIndex:0];
+    }
+    [manager playNext];
+}
 
-    NSString *title = next[YTQueueItemTitleKey];
-    [manager showToast:title.length > 0 ? [NSString stringWithFormat:@"Up next from your queue: %@", title] : @"Playing the next video in your queue"];
-    [manager playVideoId:next[YTQueueItemVideoIdKey]];
+static void ytq_checkForVideoEnd(YTPlayerViewController *player, YTSingleVideoController *video, YTSingleVideoTime *time) {
+    if (!ytq_isMainWatchPlayer(player)) return;
+    ytq_handlePlayerTime(player, ytq_isAdOrLive(player, video), time.time, video.totalMediaTime);
+}
+
+static void ytq_pollMainPlayer(void) {
+    YTQueueManager *manager = [YTQueueManager sharedManager];
+    [manager checkPendingPlayback];
+
+    YTPlayerViewController *player = ytq_mainPlayer;
+    if (!ytq_isMainWatchPlayer(player)) return;
+    if (![player respondsToSelector:@selector(currentVideoMediaTime)] || ![player respondsToSelector:@selector(currentVideoTotalMediaTime)]) return;
+    if (manager.count == 0 && !manager.pendingVideoId) return;
+    ytq_handlePlayerTime(player, ytq_isAdOrLive(player, nil), [player currentVideoMediaTime], [player currentVideoTotalMediaTime]);
+}
+
+// Opens a video with YouTube's own navigation, from the main player. Works with the screen off.
+static BOOL ytq_openVideoInApp(NSString *videoId) {
+    Class commandClass = NSClassFromString(@"YTICommand");
+    Class eventClass = NSClassFromString(@"YTCommandResponderEvent");
+    if (![commandClass respondsToSelector:@selector(watchNavigationEndpointWithVideoID:)]) return NO;
+    if (![eventClass respondsToSelector:@selector(eventWithCommand:fromView:entry:sendClick:firstResponder:)]) return NO;
+
+    YTPlayerViewController *player = ytq_mainPlayer;
+    if (!player) return NO;
+    // The event walks up YouTube's responder chain, so start it from something that is part of it.
+    SEL parentResponder = NSSelectorFromString(@"parentResponder");
+    id responder = nil;
+    for (UIViewController *vc = player; vc && !responder; vc = vc.parentViewController) {
+        if ([vc respondsToSelector:parentResponder]) responder = vc;
+    }
+    if (!responder) return NO;
+
+    id command = [commandClass watchNavigationEndpointWithVideoID:videoId];
+    if (!command) return NO;
+    id event = [eventClass eventWithCommand:command fromView:(player.isViewLoaded ? player.view : nil) entry:nil sendClick:NO firstResponder:responder];
+    if (![event respondsToSelector:@selector(send)]) return NO;
+    @try {
+        [event send];
+    } @catch (NSException *exception) {
+        return NO;
+    }
+    return YES;
 }
 
 // Copying a video link anywhere in the app (⋯ > Share > Copy link) adds that video.
@@ -907,6 +985,15 @@ static void ytq_layoutWatchPanelNow(UIView *watch) {
         if ([title isKindOfClass:[NSString class]] && title.length > 0) info[YTQueueItemTitleKey] = title;
         return info;
     };
+
+    [YTQueueManager sharedManager].inAppPlayHandler = ^BOOL(NSString *videoId) {
+        return ytq_openVideoInApp(videoId);
+    };
+
+    // Backup end check, and retries for a queued video that didn't open.
+    [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer) {
+        ytq_pollMainPlayer();
+    }];
 
     [[NSNotificationCenter defaultCenter] addObserverForName:YTQueueDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note) {
         ytq_layoutQueueBar();

@@ -38,8 +38,20 @@ extern NSString *const YTQueueItemTitleKey;   // NSString, may be missing until 
 - (nullable NSDictionary *)popNextItem;
 - (BOOL)containsVideoId:(NSString *)videoId;
 
-// Removes the first queued video and opens it. Returns NO when the queue is empty.
+// Opens the first queued video. It stays in the queue until the player shows it playing
+// (confirmPlaybackOfVideoId:), so a video that fails to open isn't lost. Returns NO when empty.
 - (BOOL)playNext;
+
+// The video YTQueue asked the player to open and hasn't seen playing yet.
+@property (nonatomic, copy, readonly, nullable) NSString *pendingVideoId;
+// Called by the tweak when the main player plays a video: drops it from the queue if YTQueue opened it.
+- (void)confirmPlaybackOfVideoId:(NSString *)videoId;
+// Called a few times a second: tries again, in a second way, if the pending video didn't open.
+- (void)checkPendingPlayback;
+
+// Set by the tweak: opens a video inside the app without a link, which also works while the
+// app plays in the background. Returns NO when it couldn't.
+@property (nonatomic, copy, nullable) BOOL (^inAppPlayHandler)(NSString *videoId);
 
 // Opens a video in the YouTube app's own player.
 - (void)playVideoId:(NSString *)videoId;

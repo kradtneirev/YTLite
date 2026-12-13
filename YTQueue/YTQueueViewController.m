@@ -208,10 +208,9 @@ static NSString *const kCellId = @"YTQueueCell";
         case YTQueueSectionItems: {
             NSArray *items = self.items;
             if (indexPath.row >= (NSInteger)items.count) return;
-            NSString *videoId = items[indexPath.row][YTQueueItemVideoIdKey];
-            [manager removeItemAtIndex:indexPath.row];
+            NSUInteger index = indexPath.row;
             [self dismissViewControllerAnimated:YES completion:^{
-                [manager playVideoId:videoId];
+                [manager playItemAtIndex:index];
             }];
             break;
         }
