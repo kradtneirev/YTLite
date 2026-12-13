@@ -42,6 +42,15 @@
 - (BOOL)isInlinePlaybackActive;
 @end
 
+@interface YTPivotBarView : UIView
+@end
+
+@interface YTNGWatchMiniBarView : UIView
+@end
+
+@interface YTWatchMiniBarView : UIView
+@end
+
 @interface YTRightNavigationButtons : UIView
 @property (nonatomic, strong) UIButton *ytq_queueButton;
 @end
