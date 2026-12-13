@@ -430,6 +430,80 @@ static CGRect ytq_fullscreenActionBarFrame(UIView *overlay) {
     return [window convertRect:bar toView:overlay];
 }
 
+static void *kYTQueuePlayerButtonReferenceKey = &kYTQueuePlayerButtonReferenceKey; // per overlay: weak box
+static NSHashTable<UIView *> *ytq_overlaysWithButton;
+
+@interface YTQueueWeakBox : NSObject
+@property (nonatomic, weak) UIView *view;
+@end
+@implementation YTQueueWeakBox
+@end
+
+// The big play/pause button in the middle of the player: YouTube shows and hides it with the rest
+// of the controls, in full screen too, so the queue button copies whether it is showing.
+static UIView *ytq_centerPlayerControl(UIView *overlay) {
+    CGRect bounds = overlay.bounds;
+    CGPoint center = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
+    UIView *best = nil;
+    CGFloat bestDistance = CGFLOAT_MAX;
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithArray:overlay.subviews];
+    NSUInteger budget = 400;
+    while (queue.count > 0 && budget-- > 0) {
+        UIView *view = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        if (view.tag == kYTQueuePlayerButtonTag) continue;
+        if ([view isKindOfClass:[UIControl class]]) {
+            CGRect frame = [view convertRect:view.bounds toView:overlay];
+            CGFloat side = MAX(CGRectGetWidth(frame), CGRectGetHeight(frame));
+            CGFloat distance = hypot(CGRectGetMidX(frame) - center.x, CGRectGetMidY(frame) - center.y);
+            if (side >= 30.0 && side <= 140.0 && distance < MIN(CGRectGetWidth(bounds), CGRectGetHeight(bounds)) * 0.25 && distance < bestDistance) {
+                best = view;
+                bestDistance = distance;
+            }
+            continue;
+        }
+        [queue addObjectsFromArray:view.subviews];
+    }
+    return best;
+}
+
+// How visible a view is on screen, counting the alpha and hidden flag of each parent up to `top`.
+static CGFloat ytq_visibleAlpha(UIView *view, UIView *top) {
+    if (!view || !view.window) return 0;
+    CGFloat alpha = 1.0;
+    for (UIView *v = view; v; v = v.superview) {
+        if (v.hidden) return 0;
+        alpha *= v.alpha;
+        if (v == top) break;
+    }
+    return alpha;
+}
+
+static BOOL ytq_controlsShowing(YTMainAppControlsOverlayView *overlay) {
+    if ([overlay respondsToSelector:@selector(isOverlayVisible)] && ![overlay isOverlayVisible]) return NO;
+    YTQueueWeakBox *box = objc_getAssociatedObject(overlay, kYTQueuePlayerButtonReferenceKey);
+    UIView *reference = box.view;
+    if (!reference || ![reference isDescendantOfView:overlay]) {
+        reference = ytq_centerPlayerControl(overlay);
+        if (!box) {
+            box = [YTQueueWeakBox new];
+            objc_setAssociatedObject(overlay, kYTQueuePlayerButtonReferenceKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        box.view = reference;
+    }
+    if (!reference) return YES; // nothing to copy: go by isOverlayVisible alone
+    return ytq_visibleAlpha(reference, overlay) > 0.3;
+}
+
+static void ytq_syncPlayerQueueButtonVisibility(YTMainAppControlsOverlayView *overlay, BOOL animated) {
+    UIButton *button = overlay.ytq_queueButton;
+    if (!button || button.hidden || button.superview != overlay) return;
+    CGFloat target = ytq_controlsShowing(overlay) ? 1.0 : 0.0;
+    if (fabs(button.alpha - target) < 0.01) return;
+    if (animated) [UIView animateWithDuration:0.15 animations:^{ button.alpha = target; }];
+    else button.alpha = target;
+}
+
 static void ytq_layoutPlayerQueueButton(YTMainAppControlsOverlayView *overlay) {
     UIButton *button = overlay.ytq_queueButton;
     YTPlayerViewController *player = nil;
@@ -458,7 +532,7 @@ static void ytq_layoutPlayerQueueButton(YTMainAppControlsOverlayView *overlay) {
     BOOL fullscreen = CGRectGetWidth(bounds) > CGRectGetHeight(bounds) && CGRectGetWidth(bounds) >= CGRectGetWidth(overlay.window.bounds) - 1.0;
     CGFloat size = 44.0;
     CGRect frame = CGRectNull;
-    BOOL controlsShowing = ![overlay respondsToSelector:@selector(isOverlayVisible)] || [overlay isOverlayVisible];
+    BOOL controlsShowing = ytq_controlsShowing(overlay);
 
     // Work the spot out once for each player size (portrait, full screen) while the controls show,
     // then keep it, so it doesn't move each time the controls come and go.
@@ -509,10 +583,11 @@ static void ytq_layoutPlayerQueueButton(YTMainAppControlsOverlayView *overlay) {
         [overlay addSubview:button];
     }
     if (!CGRectEqualToRect(button.frame, frame)) button.frame = frame;
-    BOOL visible = ![overlay respondsToSelector:@selector(isOverlayVisible)] || [overlay isOverlayVisible];
-    button.alpha = visible ? 1.0 : 0.0;
     button.hidden = NO;
+    button.alpha = controlsShowing ? 1.0 : 0.0;
     [overlay bringSubviewToFront:button];
+    if (!ytq_overlaysWithButton) ytq_overlaysWithButton = [NSHashTable weakObjectsHashTable];
+    [ytq_overlaysWithButton addObject:overlay];
 }
 
 %hook YTMainAppControlsOverlayView
@@ -525,10 +600,7 @@ static void ytq_layoutPlayerQueueButton(YTMainAppControlsOverlayView *overlay) {
 
 - (void)setOverlayVisible:(BOOL)visible {
     %orig;
-    UIButton *button = self.ytq_queueButton;
-    if (button && button.superview == self) {
-        [UIView animateWithDuration:0.2 animations:^{ button.alpha = visible ? 1.0 : 0.0; }];
-    }
+    ytq_syncPlayerQueueButtonVisibility(self, YES);
 }
 %end
 
@@ -839,6 +911,14 @@ static void ytq_layoutWatchPanelNow(UIView *watch) {
     [[NSNotificationCenter defaultCenter] addObserverForName:YTQueueDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note) {
         ytq_layoutQueueBar();
         ytq_layoutWatchPanel(ytq_watchView);
+    }];
+
+    // The player's controls fade in and out without always telling the overlay, so the queue
+    // button checks a few times a second whether the play/pause button is showing.
+    [NSTimer scheduledTimerWithTimeInterval:0.15 repeats:YES block:^(NSTimer *timer) {
+        for (UIView *overlay in ytq_overlaysWithButton.allObjects) {
+            if (overlay.window) ytq_syncPlayerQueueButtonVisibility((YTMainAppControlsOverlayView *)overlay, YES);
+        }
     }];
 
     // The mini player can open or close without the tab bar laying out again, so check now and then.
