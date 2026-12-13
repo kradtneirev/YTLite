@@ -600,9 +600,9 @@ static void ytq_setExtraTopInset(UIScrollView *scrollView, CGFloat extra) {
     BOOL atTop = scrollView.contentOffset.y <= -inset.top + 1.0;
     inset.top = base + extra;
     scrollView.contentInset = inset;
-    UIEdgeInsets indicators = scrollView.scrollIndicatorInsets;
+    UIEdgeInsets indicators = scrollView.verticalScrollIndicatorInsets;
     indicators.top = MAX(0, indicators.top - added + extra);
-    scrollView.scrollIndicatorInsets = indicators;
+    scrollView.verticalScrollIndicatorInsets = indicators;
     if (atTop) scrollView.contentOffset = CGPointMake(scrollView.contentOffset.x, -inset.top);
 
     if (extra > 0) objc_setAssociatedObject(scrollView, kYTQueueInsetKey, @[@(extra), @(inset.top)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
