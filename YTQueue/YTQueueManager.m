@@ -11,6 +11,7 @@ static NSString *const kAutoPlayKey = @"YTQueue_autoPlay";
 static NSString *const kAddCopiedKey = @"YTQueue_addCopiedLinks";
 static NSString *const kShakeKey = @"YTQueue_shakeToOpen";
 static NSString *const kQueueBarKey = @"YTQueue_showQueueBar";
+static NSString *const kWatchPanelKey = @"YTQueue_showWatchPanel";
 
 @interface YTQueueToastEvent : NSObject
 + (instancetype)eventWithMessage:(NSString *)message firstResponder:(id)firstResponder;
@@ -37,7 +38,7 @@ static NSString *const kQueueBarKey = @"YTQueue_showQueueBar";
 - (instancetype)init {
     if ((self = [super init])) {
         NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-        [defaults registerDefaults:@{kAutoPlayKey: @YES, kAddCopiedKey: @YES, kShakeKey: @YES, kQueueBarKey: @YES}];
+        [defaults registerDefaults:@{kAutoPlayKey: @YES, kAddCopiedKey: @YES, kShakeKey: @YES, kQueueBarKey: @YES, kWatchPanelKey: @YES}];
 
         _items = [NSMutableArray array];
         NSArray *saved = [defaults arrayForKey:kItemsKey];
@@ -63,6 +64,8 @@ static NSString *const kQueueBarKey = @"YTQueue_showQueueBar";
 
 - (BOOL)showQueueBarEnabled { return [[NSUserDefaults standardUserDefaults] boolForKey:kQueueBarKey]; }
 - (void)setShowQueueBarEnabled:(BOOL)enabled { [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kQueueBarKey]; [self notify]; }
+- (BOOL)showWatchPanelEnabled { return [[NSUserDefaults standardUserDefaults] boolForKey:kWatchPanelKey]; }
+- (void)setShowWatchPanelEnabled:(BOOL)enabled { [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kWatchPanelKey]; [self notify]; }
 
 #pragma mark - Queue
 
@@ -177,6 +180,17 @@ static NSString *const kQueueBarKey = @"YTQueue_showQueueBar";
 }
 
 #pragma mark - Playback and UI
+
+- (void)playItemAtIndex:(NSUInteger)index {
+    NSDictionary *item = nil;
+    @synchronized (self) {
+        if (index >= _items.count) return;
+        item = _items[index];
+        [_items removeObjectAtIndex:index];
+    }
+    [self save];
+    [self playVideoId:item[YTQueueItemVideoIdKey]];
+}
 
 - (BOOL)playNext {
     NSDictionary *next = [self popNextItem];

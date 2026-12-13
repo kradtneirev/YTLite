@@ -22,6 +22,7 @@ extern NSString *const YTQueueItemTitleKey;   // NSString, may be missing until 
 @property (nonatomic, assign) BOOL addCopiedLinksEnabled; // copying a video link inside YouTube adds it (default YES)
 @property (nonatomic, assign) BOOL shakeToOpenEnabled;    // shaking the phone opens the queue (default YES)
 @property (nonatomic, assign) BOOL showQueueBarEnabled;   // queue bar above the tab bar and mini player (default YES)
+@property (nonatomic, assign) BOOL showWatchPanelEnabled; // queue panel right under the player on the watch page (default YES)
 
 // Set by the tweak: returns @{id, title} for the video in the main player, or nil.
 @property (nonatomic, copy, nullable) NSDictionary * _Nullable (^currentVideoProvider)(void);
@@ -29,6 +30,8 @@ extern NSString *const YTQueueItemTitleKey;   // NSString, may be missing until 
 // Returns NO when the id is invalid or already queued.
 - (BOOL)addVideoId:(NSString *)videoId title:(nullable NSString *)title;
 - (void)removeItemAtIndex:(NSUInteger)index;
+// Removes the video at this place in the queue and opens it.
+- (void)playItemAtIndex:(NSUInteger)index;
 - (void)moveItemFromIndex:(NSUInteger)fromIndex toIndex:(NSUInteger)toIndex;
 - (void)clear;
 - (nullable NSDictionary *)popNextItem;

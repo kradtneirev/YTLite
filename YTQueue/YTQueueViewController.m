@@ -20,6 +20,7 @@ typedef NS_ENUM(NSInteger, YTQueueSettingRow) {
     YTQueueSettingRowCopiedLinks,
     YTQueueSettingRowShake,
     YTQueueSettingRowQueueBar,
+    YTQueueSettingRowWatchPanel,
     YTQueueSettingRowCount
 };
 
@@ -159,6 +160,10 @@ static NSString *const kCellId = @"YTQueueCell";
                     cell.textLabel.text = @"Show the queue bar at the bottom";
                     toggle.on = manager.showQueueBarEnabled;
                     break;
+                case YTQueueSettingRowWatchPanel:
+                    cell.textLabel.text = @"Show the queue under the video";
+                    toggle.on = manager.showWatchPanelEnabled;
+                    break;
             }
             break;
         }
@@ -185,6 +190,7 @@ static NSString *const kCellId = @"YTQueueCell";
         case YTQueueSettingRowCopiedLinks: manager.addCopiedLinksEnabled = toggle.on; break;
         case YTQueueSettingRowShake: manager.shakeToOpenEnabled = toggle.on; break;
         case YTQueueSettingRowQueueBar: manager.showQueueBarEnabled = toggle.on; break;
+        case YTQueueSettingRowWatchPanel: manager.showWatchPanelEnabled = toggle.on; break;
     }
 }
 

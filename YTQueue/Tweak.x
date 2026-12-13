@@ -5,6 +5,7 @@
 #import <objc/runtime.h>
 #import "YTQueueManager.h"
 #import "YTQueueBar.h"
+#import "YTQueuePanel.h"
 
 #pragma mark - YouTube classes used here (declared only, resolved at runtime)
 
@@ -49,6 +50,9 @@
 @end
 
 @interface YTWatchMiniBarView : UIView
+@end
+
+@interface YTWatchView : UIView
 @end
 
 @interface YTRightNavigationButtons : UIView
@@ -524,6 +528,123 @@ static void ytq_scheduleQueueBarLayout(void) {
 }
 %end
 
+#pragma mark - Queue panel under the player on the watch page
+
+static __weak UIView *ytq_watchView;
+static YTQueuePanel *ytq_watchPanel;
+static void *kYTQueueShiftKey = &kYTQueueShiftKey; // per content view: @[base frame, frame we set]
+
+static UIView *ytq_playerViewIn(UIView *watch) {
+    YTPlayerViewController *player = ytq_mainPlayer;
+    if (player.isViewLoaded && player.view.superview == watch) return player.view;
+    for (UIView *view in watch.subviews) {
+        if ([NSStringFromClass([view class]) containsString:@"PlayerView"]) return view;
+    }
+    return nil;
+}
+
+// Moves a view of the watch page down by `offset` (0 puts it back), remembering where YouTube put it.
+// Returns YES when the view starts right at the bottom of the player.
+static BOOL ytq_shiftContentView(UIView *view, CGFloat playerBottom, CGFloat offset) {
+    NSArray<NSValue *> *saved = objc_getAssociatedObject(view, kYTQueueShiftKey);
+    CGRect current = view.frame;
+    CGRect base = current;
+    BOOL ours = saved.count == 2 && CGRectEqualToRect(current, saved[1].CGRectValue);
+    if (ours) base = saved[0].CGRectValue;
+
+    if (fabs(CGRectGetMinY(base) - playerBottom) > 1.5 || CGRectGetHeight(base) <= offset + 100) {
+        if (ours) view.frame = base;
+        objc_setAssociatedObject(view, kYTQueueShiftKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return NO;
+    }
+
+    if (offset <= 0) {
+        if (ours) view.frame = base;
+        objc_setAssociatedObject(view, kYTQueueShiftKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return YES;
+    }
+
+    CGRect shifted = base;
+    shifted.origin.y += offset;
+    shifted.size.height -= offset;
+    if (!CGRectEqualToRect(current, shifted)) view.frame = shifted;
+    objc_setAssociatedObject(view, kYTQueueShiftKey, @[[NSValue valueWithCGRect:base], [NSValue valueWithCGRect:shifted]], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return YES;
+}
+
+static void ytq_layoutWatchPanelNow(UIView *watch);
+
+static void ytq_layoutWatchPanel(UIView *watch) {
+    static BOOL busy = NO;
+    if (!watch || busy) return;
+    busy = YES;
+    ytq_layoutWatchPanelNow(watch);
+    busy = NO;
+}
+
+static void ytq_layoutWatchPanelNow(UIView *watch) {
+    YTQueueManager *manager = [YTQueueManager sharedManager];
+    UIView *player = ytq_playerViewIn(watch);
+    CGRect bounds = watch.bounds;
+    CGRect playerFrame = player ? player.frame : CGRectZero;
+
+    // Only in the normal portrait watch page: full-width player at the top with room under it.
+    BOOL normal = player && ytq_isShowing(player) && watch.window
+        && CGRectGetWidth(bounds) < CGRectGetHeight(bounds)
+        && fabs(CGRectGetWidth(playerFrame) - CGRectGetWidth(bounds)) < 1.0
+        && fabs(CGRectGetMinX(playerFrame)) < 1.0
+        && CGRectGetMinY(playerFrame) > -1.0 && CGRectGetMinY(playerFrame) < 160.0
+        && CGRectGetMaxY(playerFrame) + 200.0 < CGRectGetHeight(bounds);
+    BOOL wanted = manager.showWatchPanelEnabled && manager.count > 0 && normal;
+
+    if (wanted && !ytq_watchPanel) {
+        ytq_watchPanel = [[YTQueuePanel alloc] initWithFrame:CGRectZero];
+        ytq_watchPanel.heightDidChange = ^{
+            UIView *current = ytq_watchView;
+            [UIView animateWithDuration:0.2 animations:^{
+                ytq_layoutWatchPanel(current);
+            }];
+        };
+    }
+    if (wanted) [ytq_watchPanel reloadFromQueue];
+    CGFloat height = wanted ? [ytq_watchPanel preferredHeight] : 0.0;
+    CGFloat playerBottom = CGRectGetMaxY(playerFrame);
+
+    UIView *topShifted = nil;
+    for (UIView *view in watch.subviews) {
+        if (view == player || view == ytq_watchPanel) continue;
+        if (!player) {
+            // Nothing to measure against: just put back anything we moved.
+            NSArray<NSValue *> *saved = objc_getAssociatedObject(view, kYTQueueShiftKey);
+            if (saved.count == 2 && CGRectEqualToRect(view.frame, saved[1].CGRectValue)) view.frame = saved[0].CGRectValue;
+            objc_setAssociatedObject(view, kYTQueueShiftKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            continue;
+        }
+        if (ytq_shiftContentView(view, playerBottom, height) && !view.hidden) topShifted = view;
+    }
+
+    if (!wanted) {
+        ytq_watchPanel.hidden = YES;
+        return;
+    }
+
+    if (ytq_watchPanel.superview != watch) [ytq_watchPanel removeFromSuperview];
+    if (topShifted) [watch insertSubview:ytq_watchPanel aboveSubview:topShifted];
+    else if (ytq_watchPanel.superview != watch) [watch insertSubview:ytq_watchPanel belowSubview:player];
+
+    CGRect frame = CGRectMake(CGRectGetMinX(playerFrame), playerBottom, CGRectGetWidth(playerFrame), height);
+    if (!CGRectEqualToRect(ytq_watchPanel.frame, frame)) ytq_watchPanel.frame = frame;
+    ytq_watchPanel.hidden = NO;
+}
+
+%hook YTWatchView
+- (void)layoutSubviews {
+    %orig;
+    ytq_watchView = self;
+    ytq_layoutWatchPanel(self);
+}
+%end
+
 %ctor {
     [YTQueueManager sharedManager].currentVideoProvider = ^NSDictionary *{
         YTPlayerViewController *player = ytq_mainPlayer;
@@ -541,11 +662,13 @@ static void ytq_scheduleQueueBarLayout(void) {
 
     [[NSNotificationCenter defaultCenter] addObserverForName:YTQueueDidChangeNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note) {
         ytq_layoutQueueBar();
+        ytq_layoutWatchPanel(ytq_watchView);
     }];
 
     // The mini player can open or close without the tab bar laying out again, so check now and then.
     [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
         if ([YTQueueManager sharedManager].count > 0 || (ytq_queueBar && !ytq_queueBar.hidden)) ytq_layoutQueueBar();
+        if ([YTQueueManager sharedManager].count > 0 || (ytq_watchPanel && !ytq_watchPanel.hidden)) ytq_layoutWatchPanel(ytq_watchView);
     }];
 
     [[NSNotificationCenter defaultCenter] addObserverForName:UIPasteboardChangedNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note) {
