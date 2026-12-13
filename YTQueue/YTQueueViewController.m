@@ -19,6 +19,7 @@ typedef NS_ENUM(NSInteger, YTQueueSettingRow) {
     YTQueueSettingRowAutoPlay = 0,
     YTQueueSettingRowCopiedLinks,
     YTQueueSettingRowShake,
+    YTQueueSettingRowQueueBar,
     YTQueueSettingRowCount
 };
 
@@ -84,7 +85,7 @@ static NSString *const kCellId = @"YTQueueCell";
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     switch (section) {
         case YTQueueSectionItems: return self.items.count > 0 ? @"Tap a video to play it now. Tap Edit to reorder, or swipe left to remove." : nil;
-        case YTQueueSectionAdd: return @"Anywhere in YouTube, tap ⋯ or Share on a video, then Copy link, and it joins the queue.";
+        case YTQueueSectionAdd: return @"On any video, tap ⋯ or press and hold it, then tap Add to YTQueue. Copying a video's link also adds it.";
         case YTQueueSectionSettings: return @"When a video ends, the first video in the queue plays next instead of YouTube's autoplay pick.";
         default: return nil;
     }
@@ -154,6 +155,10 @@ static NSString *const kCellId = @"YTQueueCell";
                     cell.textLabel.text = @"Shake to open the queue";
                     toggle.on = manager.shakeToOpenEnabled;
                     break;
+                case YTQueueSettingRowQueueBar:
+                    cell.textLabel.text = @"Show the queue bar at the bottom";
+                    toggle.on = manager.showQueueBarEnabled;
+                    break;
             }
             break;
         }
@@ -179,6 +184,7 @@ static NSString *const kCellId = @"YTQueueCell";
         case YTQueueSettingRowAutoPlay: manager.autoPlayEnabled = toggle.on; break;
         case YTQueueSettingRowCopiedLinks: manager.addCopiedLinksEnabled = toggle.on; break;
         case YTQueueSettingRowShake: manager.shakeToOpenEnabled = toggle.on; break;
+        case YTQueueSettingRowQueueBar: manager.showQueueBarEnabled = toggle.on; break;
     }
 }
 

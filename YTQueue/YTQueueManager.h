@@ -21,6 +21,7 @@ extern NSString *const YTQueueItemTitleKey;   // NSString, may be missing until 
 @property (nonatomic, assign) BOOL autoPlayEnabled;       // play the next queued video when one ends (default YES)
 @property (nonatomic, assign) BOOL addCopiedLinksEnabled; // copying a video link inside YouTube adds it (default YES)
 @property (nonatomic, assign) BOOL shakeToOpenEnabled;    // shaking the phone opens the queue (default YES)
+@property (nonatomic, assign) BOOL showQueueBarEnabled;   // queue bar above the tab bar and mini player (default YES)
 
 // Set by the tweak: returns @{id, title} for the video in the main player, or nil.
 @property (nonatomic, copy, nullable) NSDictionary * _Nullable (^currentVideoProvider)(void);
@@ -32,6 +33,9 @@ extern NSString *const YTQueueItemTitleKey;   // NSString, may be missing until 
 - (void)clear;
 - (nullable NSDictionary *)popNextItem;
 - (BOOL)containsVideoId:(NSString *)videoId;
+
+// Removes the first queued video and opens it. Returns NO when the queue is empty.
+- (BOOL)playNext;
 
 // Opens a video in the YouTube app's own player.
 - (void)playVideoId:(NSString *)videoId;

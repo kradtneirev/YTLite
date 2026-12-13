@@ -3,10 +3,12 @@
 A small video queue for the YouTube iOS app. It is its own tweak, so it works next to YouTube Plus 6.x (whose source isn't in this repo) or on its own.
 
 ## What it does
-- **Add to queue:** on any video, tap ⋯ or Share, then **Copy link**. The video joins the queue and a toast shows how many are queued. The queue screen can also add the video that's playing, or a link you copied elsewhere.
+- **Add to queue:** on any video in a feed, search or the list under the player, tap ⋯ or press and hold it, then tap **Add to YTQueue**. Copying a video's link also adds it. The queue screen can also add the video that's playing.
 - **Play next:** when a video on the watch page ends, the first queued video opens, instead of YouTube's autoplay pick. Ads, Shorts, feed previews and live streams are skipped.
-- **Queue screen:** tap the list icon in the top bar (left of cast, notifications and search), or shake the phone. Tap a video to play it now, tap Edit to reorder, swipe left to remove, or clear it all.
-- **Settings** (on the queue screen): play the queue when a video ends, copying a link adds it, shake to open. All are on by default.
+- **Queue bar:** while the queue has videos, a bar above the tab bar (and above the mini player) shows how many are queued and what's next. Tap it to open the queue, or tap ⏭ to play the next video now.
+- **Queue screen:** tap the queue bar, the list icon in the top bar, or shake the phone. Tap a video to play it now, tap Edit to reorder, swipe left to remove, or clear it all.
+- **Settings** (on the queue screen): play the queue when a video ends, copying a link adds it, shake to open, show the queue bar. All are on by default.
+- YouTube's own "Play next in queue" is a YouTube Premium feature and is left as it is; YTQueue is a separate queue.
 
 The queue is saved, so it survives closing the app.
 

@@ -9,6 +9,7 @@ static NSString *const kItemsKey = @"YTQueue_items";
 static NSString *const kAutoPlayKey = @"YTQueue_autoPlay";
 static NSString *const kAddCopiedKey = @"YTQueue_addCopiedLinks";
 static NSString *const kShakeKey = @"YTQueue_shakeToOpen";
+static NSString *const kQueueBarKey = @"YTQueue_showQueueBar";
 
 @interface YTQueueToastEvent : NSObject
 + (instancetype)eventWithMessage:(NSString *)message firstResponder:(id)firstResponder;
@@ -35,7 +36,7 @@ static NSString *const kShakeKey = @"YTQueue_shakeToOpen";
 - (instancetype)init {
     if ((self = [super init])) {
         NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-        [defaults registerDefaults:@{kAutoPlayKey: @YES, kAddCopiedKey: @YES, kShakeKey: @YES}];
+        [defaults registerDefaults:@{kAutoPlayKey: @YES, kAddCopiedKey: @YES, kShakeKey: @YES, kQueueBarKey: @YES}];
 
         _items = [NSMutableArray array];
         NSArray *saved = [defaults arrayForKey:kItemsKey];
@@ -58,6 +59,9 @@ static NSString *const kShakeKey = @"YTQueue_shakeToOpen";
 
 - (BOOL)shakeToOpenEnabled { return [[NSUserDefaults standardUserDefaults] boolForKey:kShakeKey]; }
 - (void)setShakeToOpenEnabled:(BOOL)enabled { [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kShakeKey]; [self notify]; }
+
+- (BOOL)showQueueBarEnabled { return [[NSUserDefaults standardUserDefaults] boolForKey:kQueueBarKey]; }
+- (void)setShowQueueBarEnabled:(BOOL)enabled { [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kQueueBarKey]; [self notify]; }
 
 #pragma mark - Queue
 
@@ -173,6 +177,13 @@ static NSString *const kShakeKey = @"YTQueue_shakeToOpen";
 
 #pragma mark - Playback and UI
 
+- (BOOL)playNext {
+    NSDictionary *next = [self popNextItem];
+    if (!next) return NO;
+    [self playVideoId:next[YTQueueItemVideoIdKey]];
+    return YES;
+}
+
 - (void)playVideoId:(NSString *)videoId {
     if (videoId.length != 11) return;
     // Same in-app link YTLite uses to open a video in the regular player.
@@ -230,6 +241,11 @@ static NSString *const kShakeKey = @"YTQueue_shakeToOpen";
         YTQueueViewController *queueVC = [[YTQueueViewController alloc] init];
         UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:queueVC];
         nav.modalPresentationStyle = UIModalPresentationPageSheet;
+        if (@available(iOS 15.0, *)) {
+            UISheetPresentationController *sheet = nav.sheetPresentationController;
+            sheet.detents = @[[UISheetPresentationControllerDetent mediumDetent], [UISheetPresentationControllerDetent largeDetent]];
+            sheet.prefersGrabberVisible = YES;
+        }
         [top presentViewController:nav animated:YES completion:nil];
     });
 }
