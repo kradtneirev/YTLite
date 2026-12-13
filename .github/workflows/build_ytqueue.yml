@@ -1,0 +1,32 @@
+name: Build YTQueue deb
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "YTQueue/**"
+      - ".github/workflows/build_ytqueue.yml"
+
+jobs:
+  build:
+    name: Build YTQueue
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: |
+            .github
+            YTQueue
+
+      - name: Build tweak
+        uses: ./.github/actions/build-tweaks
+        with:
+          enable_queue: "true"
+
+      - name: Upload YTQueue deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: YTQueue-deb
+          path: ytqueue.deb
+          if-no-files-found: error

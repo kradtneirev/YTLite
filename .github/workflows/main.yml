@@ -45,6 +45,12 @@ on:
         required: true
         default: false
 
+      enable_queue:
+        description: "Integrate YTQueue (video queue, built from this repo)"
+        type: boolean
+        required: true
+        default: true
+
       ipa_url:
         description: "URL to the decrypted IPA file"
         default: ""
@@ -96,11 +102,13 @@ jobs:
       - name: Hide sensitive inputs
         uses: levibostian/action-hide-sensitive-inputs@39cfbde19b3251728d2357dd0648172d1202c1ee # v1
         with:
-          exclude_inputs: bundle_id,display_name,enable_demc,enable_ryd,enable_ytabc,enable_youpip,enable_yq,enable_ytuhd,enable_localization,info_note,tweak_version
+          exclude_inputs: bundle_id,display_name,enable_demc,enable_queue,enable_ryd,enable_ytabc,enable_youpip,enable_yq,enable_ytuhd,enable_localization,info_note,tweak_version
 
       - uses: actions/checkout@v6
         with:
-          sparse-checkout: .github
+          sparse-checkout: |
+            .github
+            YTQueue
 
       - name: Build tweaks
         uses: ./.github/actions/build-tweaks
@@ -112,6 +120,7 @@ jobs:
           enable_ytabc: ${{ inputs.enable_ytabc }}
           enable_demc: ${{ inputs.enable_demc }}
           enable_localization: ${{ inputs.enable_localization }}
+          enable_queue: ${{ inputs.enable_queue }}
           tweak_version: ${{ inputs.tweak_version }}
           tweak_url: ${{ inputs.tweak_url }}
 

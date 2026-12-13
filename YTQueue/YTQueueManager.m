@@ -1,0 +1,254 @@
+#import "YTQueueManager.h"
+#import "YTQueueViewController.h"
+
+NSString *const YTQueueDidChangeNotification = @"YTQueueDidChangeNotification";
+NSString *const YTQueueItemVideoIdKey = @"id";
+NSString *const YTQueueItemTitleKey = @"title";
+
+static NSString *const kItemsKey = @"YTQueue_items";
+static NSString *const kAutoPlayKey = @"YTQueue_autoPlay";
+static NSString *const kAddCopiedKey = @"YTQueue_addCopiedLinks";
+static NSString *const kShakeKey = @"YTQueue_shakeToOpen";
+
+@interface YTQueueToastEvent : NSObject
++ (instancetype)eventWithMessage:(NSString *)message firstResponder:(id)firstResponder;
+- (void)send;
+@end
+
+@interface YTQueueUIUtils : NSObject
++ (UIViewController *)topViewControllerForPresenting;
+@end
+
+@implementation YTQueueManager {
+    NSMutableArray<NSDictionary *> *_items;
+}
+
++ (instancetype)sharedManager {
+    static YTQueueManager *manager;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        manager = [[self alloc] init];
+    });
+    return manager;
+}
+
+- (instancetype)init {
+    if ((self = [super init])) {
+        NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+        [defaults registerDefaults:@{kAutoPlayKey: @YES, kAddCopiedKey: @YES, kShakeKey: @YES}];
+
+        _items = [NSMutableArray array];
+        NSArray *saved = [defaults arrayForKey:kItemsKey];
+        for (id item in saved) {
+            if ([item isKindOfClass:[NSDictionary class]] && [item[YTQueueItemVideoIdKey] isKindOfClass:[NSString class]]) {
+                [_items addObject:item];
+            }
+        }
+    }
+    return self;
+}
+
+#pragma mark - Settings
+
+- (BOOL)autoPlayEnabled { return [[NSUserDefaults standardUserDefaults] boolForKey:kAutoPlayKey]; }
+- (void)setAutoPlayEnabled:(BOOL)enabled { [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kAutoPlayKey]; [self notify]; }
+
+- (BOOL)addCopiedLinksEnabled { return [[NSUserDefaults standardUserDefaults] boolForKey:kAddCopiedKey]; }
+- (void)setAddCopiedLinksEnabled:(BOOL)enabled { [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kAddCopiedKey]; [self notify]; }
+
+- (BOOL)shakeToOpenEnabled { return [[NSUserDefaults standardUserDefaults] boolForKey:kShakeKey]; }
+- (void)setShakeToOpenEnabled:(BOOL)enabled { [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kShakeKey]; [self notify]; }
+
+#pragma mark - Queue
+
+- (NSArray<NSDictionary *> *)items {
+    @synchronized (self) { return [_items copy]; }
+}
+
+- (NSUInteger)count {
+    @synchronized (self) { return _items.count; }
+}
+
+- (BOOL)containsVideoId:(NSString *)videoId {
+    @synchronized (self) {
+        for (NSDictionary *item in _items) {
+            if ([item[YTQueueItemVideoIdKey] isEqualToString:videoId]) return YES;
+        }
+        return NO;
+    }
+}
+
+- (BOOL)addVideoId:(NSString *)videoId title:(NSString *)title {
+    if (videoId.length != 11 || [self containsVideoId:videoId]) return NO;
+
+    NSMutableDictionary *item = [NSMutableDictionary dictionaryWithObject:videoId forKey:YTQueueItemVideoIdKey];
+    if (title.length > 0) item[YTQueueItemTitleKey] = title;
+
+    @synchronized (self) { [_items addObject:item]; }
+    [self save];
+
+    if (title.length == 0) [self fetchTitleForVideoId:videoId];
+    return YES;
+}
+
+- (void)removeItemAtIndex:(NSUInteger)index {
+    @synchronized (self) {
+        if (index >= _items.count) return;
+        [_items removeObjectAtIndex:index];
+    }
+    [self save];
+}
+
+- (void)moveItemFromIndex:(NSUInteger)fromIndex toIndex:(NSUInteger)toIndex {
+    @synchronized (self) {
+        if (fromIndex >= _items.count || toIndex >= _items.count || fromIndex == toIndex) return;
+        NSDictionary *item = _items[fromIndex];
+        [_items removeObjectAtIndex:fromIndex];
+        [_items insertObject:item atIndex:toIndex];
+    }
+    [self save];
+}
+
+- (void)clear {
+    @synchronized (self) { [_items removeAllObjects]; }
+    [self save];
+}
+
+- (NSDictionary *)popNextItem {
+    NSDictionary *item;
+    @synchronized (self) {
+        if (_items.count == 0) return nil;
+        item = _items.firstObject;
+        [_items removeObjectAtIndex:0];
+    }
+    [self save];
+    return item;
+}
+
+- (void)setTitle:(NSString *)title forVideoId:(NSString *)videoId {
+    BOOL changed = NO;
+    @synchronized (self) {
+        for (NSUInteger i = 0; i < _items.count; i++) {
+            if ([_items[i][YTQueueItemVideoIdKey] isEqualToString:videoId]) {
+                NSMutableDictionary *item = [_items[i] mutableCopy];
+                item[YTQueueItemTitleKey] = title;
+                _items[i] = item;
+                changed = YES;
+            }
+        }
+    }
+    if (changed) [self save];
+}
+
+- (void)save {
+    [[NSUserDefaults standardUserDefaults] setObject:self.items forKey:kItemsKey];
+    [self notify];
+}
+
+- (void)notify {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[NSNotificationCenter defaultCenter] postNotificationName:YTQueueDidChangeNotification object:self];
+    });
+}
+
+// Looks up the title with YouTube's public oEmbed endpoint, so links added from the clipboard get a readable name.
+- (void)fetchTitleForVideoId:(NSString *)videoId {
+    NSString *watchURL = [NSString stringWithFormat:@"https://www.youtube.com/watch?v=%@", videoId];
+    NSURLComponents *components = [NSURLComponents componentsWithString:@"https://www.youtube.com/oembed"];
+    components.queryItems = @[[NSURLQueryItem queryItemWithName:@"format" value:@"json"],
+                              [NSURLQueryItem queryItemWithName:@"url" value:watchURL]];
+    if (!components.URL) return;
+
+    __weak typeof(self) weakSelf = self;
+    [[[NSURLSession sharedSession] dataTaskWithURL:components.URL completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        if (!data || error) return;
+        id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if (![json isKindOfClass:[NSDictionary class]]) return;
+        NSString *title = json[@"title"];
+        if ([title isKindOfClass:[NSString class]] && title.length > 0) {
+            [weakSelf setTitle:title forVideoId:videoId];
+        }
+    }] resume];
+}
+
+#pragma mark - Playback and UI
+
+- (void)playVideoId:(NSString *)videoId {
+    if (videoId.length != 11) return;
+    // Same in-app link YTLite uses to open a video in the regular player.
+    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"vnd.youtube://%@", videoId]];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIApplication *app = [UIApplication sharedApplication];
+        if ([app canOpenURL:url]) {
+            [app openURL:url options:@{} completionHandler:nil];
+        } else {
+            NSURL *webURL = [NSURL URLWithString:[NSString stringWithFormat:@"https://www.youtube.com/watch?v=%@", videoId]];
+            [app openURL:webURL options:@{} completionHandler:nil];
+        }
+    });
+}
+
++ (UIViewController *)topViewController {
+    Class utils = NSClassFromString(@"YTUIUtils");
+    if ([utils respondsToSelector:@selector(topViewControllerForPresenting)]) {
+        UIViewController *vc = [(Class)utils topViewControllerForPresenting];
+        if (vc) return vc;
+    }
+
+    UIWindow *keyWindow = nil;
+    for (UIWindow *window in [UIApplication sharedApplication].windows) {
+        if (window.isKeyWindow) { keyWindow = window; break; }
+    }
+    UIViewController *vc = keyWindow.rootViewController;
+    while (vc.presentedViewController) vc = vc.presentedViewController;
+    return vc;
+}
+
+- (void)showToast:(NSString *)message {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        Class toastClass = NSClassFromString(@"YTToastResponderEvent");
+        if (![toastClass respondsToSelector:@selector(eventWithMessage:firstResponder:)]) return;
+        UIViewController *responder = [YTQueueManager topViewController];
+        if (!responder) return;
+        [[(Class)toastClass eventWithMessage:message firstResponder:responder] send];
+    });
+}
+
+- (void)presentQueue {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *top = [YTQueueManager topViewController];
+        if (!top) return;
+
+        // Don't stack a second queue screen on top of an open one.
+        UIViewController *check = top;
+        while (check) {
+            if ([check isKindOfClass:[UINavigationController class]] &&
+                [((UINavigationController *)check).viewControllers.firstObject isKindOfClass:[YTQueueViewController class]]) return;
+            check = check.presentingViewController;
+        }
+
+        YTQueueViewController *queueVC = [[YTQueueViewController alloc] init];
+        UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:queueVC];
+        nav.modalPresentationStyle = UIModalPresentationPageSheet;
+        [top presentViewController:nav animated:YES completion:nil];
+    });
+}
+
+#pragma mark - Links
+
++ (NSString *)videoIdFromString:(NSString *)string {
+    if (string.length == 0 || string.length > 2048) return nil;
+
+    static NSRegularExpression *regex;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSString *pattern = @"(?:youtu\\.be/|youtube\\.com/(?:watch\\?(?:[^#\\s]*&)?v=|shorts/|live/|embed/|v/))([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])";
+        regex = [NSRegularExpression regularExpressionWithPattern:pattern options:NSRegularExpressionCaseInsensitive error:nil];
+    });
+
+    NSTextCheckingResult *match = [regex firstMatchInString:string options:0 range:NSMakeRange(0, string.length)];
+    if (!match || match.numberOfRanges < 2) return nil;
+    return [string substringWithRange:[match rangeAtIndex:1]];
+}
+
+@end

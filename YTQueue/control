@@ -1,0 +1,9 @@
+Package: com.kradtneirev.ytqueue
+Name: YTQueue
+Depends: mobilesubstrate
+Version: 0.0.1
+Architecture: iphoneos-arm
+Description: Video queue for YouTube: add videos, reorder them, and play the next one when a video ends
+Maintainer: kradtneirev
+Author: kradtneirev
+Section: Tweaks
