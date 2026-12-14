@@ -196,9 +196,18 @@ static YTQueueSheet *ytq_sharedSheet;
     if (_pan.state == UIGestureRecognizerStateChanged || _pan.state == UIGestureRecognizerStateBegan) return;
     if (CGRectEqualToRect(target, _targetFrame) && CGRectEqualToRect(self.frame, target)) return;
 
+    BOOL targetMoved = !CGRectEqualToRect(target, _targetFrame);
     BOOL sizeChanged = !CGSizeEqualToSize(target.size, _targetFrame.size);
     _targetFrame = target;
     if (self.layer.animationKeys.count > 0 && !sizeChanged) return; // still sliding in
+    if (!targetMoved) {
+        // Something else moved the panel; put it straight back, without animating, so it can't bounce.
+        [UIView performWithoutAnimation:^{
+            self.frame = target;
+            [self layoutIfNeeded];
+        }];
+        return;
+    }
     [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
         self.frame = target;
         [self layoutIfNeeded];

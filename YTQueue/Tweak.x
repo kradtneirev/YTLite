@@ -921,6 +921,7 @@ static UIScrollView *ytq_contentScrollView(UIView *watch, UIView *player, CGFloa
     CGFloat watchWidth = CGRectGetWidth(watch.bounds);
     for (UIView *child in watch.subviews) {
         if (child == player || child == ytq_watchPanel || !ytq_isShowing(child)) continue;
+        if (child == (UIView *)[YTQueueSheet existingSheet]) continue; // the queue panel's own list
         NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:child];
         NSMutableArray<NSNumber *> *depths = [NSMutableArray arrayWithObject:@0];
         NSUInteger budget = 300;
@@ -976,8 +977,10 @@ static void ytq_layoutWatchPanelNow(UIView *watch) {
     CGFloat playerBottom = CGRectGetMaxY(playerFrame);
 
     UIView *topShifted = nil;
+    UIView *queueSheet = [YTQueueSheet existingSheet];
     for (UIView *view in watch.subviews) {
-        if (view == player || view == ytq_watchPanel) continue;
+        // The queue panel also starts right under the player; it places itself, so leave it alone.
+        if (view == player || view == ytq_watchPanel || (queueSheet && view == queueSheet)) continue;
         if (!player) {
             // Nothing to measure against: just put back anything we moved.
             NSArray<NSValue *> *saved = objc_getAssociatedObject(view, kYTQueueShiftKey);
