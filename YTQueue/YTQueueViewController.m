@@ -232,16 +232,54 @@ static UIImage *YTQueueVerticalEllipsis(void) {
 
 @end
 
+#pragma mark - Header (count, Play, Shuffle, Clear)
+
+@interface YTQueueHeaderView : UIView
+@property (nonatomic, strong) UILabel *countLabel;
+@property (nonatomic, copy) NSArray<UIButton *> *buttons;
+@end
+
+@implementation YTQueueHeaderView
+
+// Laid out from the header's real width each time, so nothing is cut off however wide the panel is.
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat width = CGRectGetWidth(self.bounds);
+    CGFloat inset = 16.0;
+    _countLabel.frame = CGRectMake(inset, 4, MAX(0, width - inset * 2), 20);
+
+    NSMutableArray<UIButton *> *visible = [NSMutableArray array];
+    CGFloat natural = 0;
+    for (UIButton *button in _buttons) {
+        if (button.hidden) continue;
+        [visible addObject:button];
+        natural += ceil([button sizeThatFits:CGSizeMake(CGFLOAT_MAX, 36)].width) + 28;
+    }
+    if (visible.count == 0) return;
+    CGFloat spacing = 8.0;
+    CGFloat available = MAX(0, width - inset * 2 - spacing * (visible.count - 1));
+    CGFloat scale = natural > available ? available / natural : 1.0;
+    CGFloat x = inset;
+    for (UIButton *button in visible) {
+        CGFloat buttonWidth = floor((ceil([button sizeThatFits:CGSizeMake(CGFLOAT_MAX, 36)].width) + 28) * scale);
+        button.frame = CGRectMake(x, 34, buttonWidth, 36);
+        x += buttonWidth + spacing;
+    }
+}
+
+@end
+
 #pragma mark - Queue screen
 
 @interface YTQueueViewController () <UITableViewDragDelegate, UITableViewDropDelegate>
 @end
 
 @implementation YTQueueViewController {
-    UIView *_header;
+    YTQueueHeaderView *_header;
     UILabel *_countLabel;
     UIButton *_playButton;
     UIButton *_shuffleButton;
+    UIButton *_clearButton;
     BOOL _reloadPending;
     NSArray<NSDictionary *> *_items;
 }
@@ -302,6 +340,17 @@ static UIImage *YTQueueVerticalEllipsis(void) {
     [self dismissViewControllerAnimated:YES completion:block];
 }
 
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGFloat width = CGRectGetWidth(self.tableView.bounds);
+    if (_header && width > 0 && fabs(CGRectGetWidth(_header.frame) - width) > 0.5) {
+        CGRect frame = _header.frame;
+        frame.size.width = width;
+        _header.frame = frame;
+        self.tableView.tableHeaderView = _header;
+    }
+}
+
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     [self reloadNow];
@@ -318,6 +367,73 @@ static UIImage *YTQueueVerticalEllipsis(void) {
     [self.tableView reloadData];
 }
 
+static NSArray<NSString *> *YTQueueIds(NSArray<NSDictionary *> *items) {
+    NSMutableArray *ids = [NSMutableArray arrayWithCapacity:items.count];
+    for (NSDictionary *item in items) [ids addObject:item[YTQueueItemVideoIdKey] ?: @""];
+    return ids;
+}
+
+// Shows a change of the queue with animation: rows slide to their new places, removed rows fade
+// out, added rows fade in, and the numbers change in place. Falls back to a plain reload otherwise.
+- (void)applyQueueChange {
+    NSArray<NSDictionary *> *oldItems = _items ?: @[];
+    NSArray<NSDictionary *> *newItems = [YTQueueManager sharedManager].items;
+    NSArray<NSString *> *oldIds = YTQueueIds(oldItems);
+    NSArray<NSString *> *newIds = YTQueueIds(newItems);
+
+    if (oldIds.count == 0 || newIds.count == 0) {
+        [self reloadNow];
+        return;
+    }
+
+    if ([oldIds isEqualToArray:newIds]) {
+        _items = newItems;
+        [self refreshHeader];
+        [self refreshVisibleRowsAnimated:YES];
+        return;
+    }
+
+    NSSet *oldSet = [NSSet setWithArray:oldIds];
+    NSSet *newSet = [NSSet setWithArray:newIds];
+    if (oldSet.count != oldIds.count || newSet.count != newIds.count) {
+        [self reloadNow];
+        return;
+    }
+
+    NSMutableArray<NSIndexPath *> *deleted = [NSMutableArray array];
+    NSMutableArray<NSIndexPath *> *inserted = [NSMutableArray array];
+    NSMutableArray<NSArray<NSIndexPath *> *> *moved = [NSMutableArray array];
+    // Rows only shifted up or down by a removal or an addition aren't moves; only a new order is.
+    NSMutableArray *oldCommon = [NSMutableArray array];
+    for (NSString *videoId in oldIds) if ([newSet containsObject:videoId]) [oldCommon addObject:videoId];
+    NSMutableArray *newCommon = [NSMutableArray array];
+    for (NSString *videoId in newIds) if ([oldSet containsObject:videoId]) [newCommon addObject:videoId];
+    BOOL reordered = ![oldCommon isEqualToArray:newCommon];
+
+    for (NSUInteger i = 0; i < oldIds.count; i++) {
+        NSUInteger j = [newIds indexOfObject:oldIds[i]];
+        if (j == NSNotFound) [deleted addObject:[NSIndexPath indexPathForRow:i inSection:YTQueueSectionItems]];
+        else if (reordered && i != j) [moved addObject:@[[NSIndexPath indexPathForRow:i inSection:YTQueueSectionItems], [NSIndexPath indexPathForRow:j inSection:YTQueueSectionItems]]];
+    }
+    for (NSUInteger j = 0; j < newIds.count; j++) {
+        if (![oldSet containsObject:newIds[j]]) [inserted addObject:[NSIndexPath indexPathForRow:j inSection:YTQueueSectionItems]];
+    }
+
+    _items = newItems;
+    [self refreshHeader];
+    @try {
+        [self.tableView performBatchUpdates:^{
+            if (deleted.count) [self.tableView deleteRowsAtIndexPaths:deleted withRowAnimation:UITableViewRowAnimationFade];
+            if (inserted.count) [self.tableView insertRowsAtIndexPaths:inserted withRowAnimation:UITableViewRowAnimationFade];
+            for (NSArray<NSIndexPath *> *move in moved) [self.tableView moveRowAtIndexPath:move[0] toIndexPath:move[1]];
+        } completion:^(BOOL finished) {
+            [self refreshVisibleRowsAnimated:YES];
+        }];
+    } @catch (NSException *exception) {
+        [self.tableView reloadData];
+    }
+}
+
 - (void)queueDidChange:(NSNotification *)notification {
     // Reloading in the middle of a drag would drop the row the finger is holding.
     if (self.tableView.hasActiveDrag || self.tableView.hasActiveDrop) {
@@ -329,13 +445,13 @@ static UIImage *YTQueueVerticalEllipsis(void) {
         _items = nil;
         return;
     }
-    [self reloadNow];
+    [self applyQueueChange];
 }
 
 - (void)reloadIfPending {
     if (!_reloadPending) return;
     _reloadPending = NO;
-    [self reloadNow];
+    [self applyQueueChange];
 }
 
 #pragma mark Header
@@ -360,23 +476,22 @@ static UIImage *YTQueueVerticalEllipsis(void) {
 }
 
 - (void)buildHeader {
-    _header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, CGRectGetWidth(self.view.bounds), 96)];
-    _header.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    _header = [[YTQueueHeaderView alloc] initWithFrame:CGRectMake(0, 0, MAX(CGRectGetWidth(self.view.bounds), 320.0), 82)];
 
     _countLabel = [[UILabel alloc] init];
     _countLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
     _countLabel.textColor = [UIColor secondaryLabelColor];
-    _countLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    _countLabel.frame = CGRectMake(16, 4, CGRectGetWidth(_header.bounds) - 32, 20);
+    _countLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     [_header addSubview:_countLabel];
+    _header.countLabel = _countLabel;
 
     _playButton = [self pillButtonWithTitle:@"Play" symbol:@"play.fill" primary:YES action:@selector(didTapPlay)];
-    _playButton.frame = CGRectMake(16, 34, 104, 36);
-    [_header addSubview:_playButton];
-
     _shuffleButton = [self pillButtonWithTitle:@"Shuffle" symbol:@"shuffle" primary:NO action:@selector(didTapShuffle)];
-    _shuffleButton.frame = CGRectMake(128, 34, 116, 36);
-    [_header addSubview:_shuffleButton];
+    _clearButton = [self pillButtonWithTitle:@"Clear" symbol:@"trash" primary:NO action:@selector(confirmClear)];
+    _clearButton.tintColor = [UIColor systemRedColor];
+    _clearButton.accessibilityLabel = @"Clear queue";
+    for (UIButton *button in @[_playButton, _shuffleButton, _clearButton]) [_header addSubview:button];
+    _header.buttons = @[_playButton, _shuffleButton, _clearButton];
 
     self.tableView.tableHeaderView = _header;
 }
@@ -391,11 +506,15 @@ static UIImage *YTQueueVerticalEllipsis(void) {
     BOOL hasItems = count > 0;
     _playButton.hidden = !hasItems;
     _shuffleButton.hidden = count < 2;
+    _clearButton.hidden = !hasItems;
+    [_header setNeedsLayout];
 
     CGFloat height = hasItems ? 82 : 32;
-    if (CGRectGetHeight(_header.frame) != height) {
+    CGFloat width = CGRectGetWidth(self.tableView.bounds);
+    if (CGRectGetHeight(_header.frame) != height || (width > 0 && CGRectGetWidth(_header.frame) != width)) {
         CGRect frame = _header.frame;
         frame.size.height = height;
+        if (width > 0) frame.size.width = width;
         _header.frame = frame;
         self.tableView.tableHeaderView = _header;
     }
@@ -423,11 +542,11 @@ static UIImage *YTQueueVerticalEllipsis(void) {
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == YTQueueSectionItems) return MAX(self.items.count, (NSUInteger)1);
-    return 2; // Settings, then Clear queue
+    return 1; // Settings
 }
 
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (indexPath.section == YTQueueSectionSettings) return indexPath.row == 0 ? 76 : 64;
+    if (indexPath.section == YTQueueSectionSettings) return 76;
     return self.items.count == 0 ? 156 : kVideoRowHeight;
 }
 
@@ -455,24 +574,6 @@ static UIImage *YTQueueVerticalEllipsis(void) {
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    YTQueueManager *manager = [YTQueueManager sharedManager];
-
-    if (indexPath.section == YTQueueSectionSettings && indexPath.row == 1) {
-        YTQueueCardCell *cell = [tableView dequeueReusableCellWithIdentifier:@"YTQueueClearRow"];
-        if (!cell) cell = [[YTQueueCardCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"YTQueueClearRow"];
-        cell.hidesChevron = YES;
-        BOOL empty = self.items.count == 0;
-        UIColor *color = empty ? [UIColor tertiaryLabelColor] : [UIColor systemRedColor];
-        UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:19 weight:UIImageSymbolWeightMedium];
-        cell.iconView.image = [UIImage systemImageNamed:@"trash" withConfiguration:config];
-        cell.iconView.tintColor = color;
-        cell.titleLabel.text = @"Clear queue";
-        cell.titleLabel.textColor = color;
-        cell.subtitleLabel.text = nil;
-        cell.accessibilityTraits = empty ? UIAccessibilityTraitButton | UIAccessibilityTraitNotEnabled : UIAccessibilityTraitButton;
-        return cell;
-    }
-
     if (indexPath.section == YTQueueSectionSettings) {
         YTQueueCardCell *cell = [tableView dequeueReusableCellWithIdentifier:@"YTQueueSettingsRow"];
         if (!cell) cell = [[YTQueueCardCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"YTQueueSettingsRow"];
@@ -484,8 +585,7 @@ static UIImage *YTQueueVerticalEllipsis(void) {
         return cell;
     }
 
-    NSArray *items = self.items;
-    if (items.count == 0) {
+    if (self.items.count == 0) {
         YTQueueCardCell *cell = [tableView dequeueReusableCellWithIdentifier:@"YTQueueEmptyRow"];
         if (!cell) cell = [[YTQueueCardCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"YTQueueEmptyRow"];
         cell.centered = YES;
@@ -504,25 +604,33 @@ static UIImage *YTQueueVerticalEllipsis(void) {
         [cell.moreButton addTarget:self action:@selector(didTapMore:) forControlEvents:UIControlEventTouchUpInside];
     }
 
-    NSDictionary *item = items[indexPath.row];
+    [self configureVideoCell:cell row:indexPath.row];
+    return cell;
+}
+
+- (void)configureVideoCell:(YTQueueVideoCell *)cell row:(NSInteger)row {
+    NSDictionary *item = self.items[row];
     NSString *videoId = item[YTQueueItemVideoIdKey];
     NSString *title = item[YTQueueItemTitleKey];
     NSString *author = item[YTQueueItemAuthorKey];
 
+    YTQueueManager *manager = [YTQueueManager sharedManager];
+    BOOL sameVideo = [cell.videoId isEqualToString:videoId];
     cell.videoId = videoId;
-    cell.moreButton.tag = indexPath.row;
-    cell.indexLabel.text = [NSString stringWithFormat:@"%ld", (long)indexPath.row + 1];
-    cell.badgeLabel.hidden = indexPath.row != 0;
+    cell.moreButton.tag = row;
+    cell.indexLabel.text = [NSString stringWithFormat:@"%ld", (long)row + 1];
+    cell.badgeLabel.hidden = NO;
+    cell.badgeLabel.alpha = row == 0 ? 1.0 : 0.0;
     cell.titleLabel.text = title.length > 0 ? title : @"Loading title…";
     cell.titleLabel.textColor = title.length > 0 ? [UIColor labelColor] : [UIColor secondaryLabelColor];
     cell.channelLabel.text = author.length > 0 ? author : nil;
-    cell.accessibilityLabel = [NSString stringWithFormat:@"%ld. %@%@", (long)indexPath.row + 1, cell.titleLabel.text, author.length > 0 ? [@", " stringByAppendingString:author] : @""];
+    cell.accessibilityLabel = [NSString stringWithFormat:@"%ld. %@%@", (long)row + 1, cell.titleLabel.text, author.length > 0 ? [@", " stringByAppendingString:author] : @""];
     [cell setNeedsLayout];
 
     if (title.length == 0 || author.length == 0) [manager fetchDetailsIfNeededForVideoId:videoId];
 
     UIImage *thumb = [manager cachedThumbnailForVideoId:videoId];
-    cell.thumbView.image = thumb;
+    if (thumb || !sameVideo) cell.thumbView.image = thumb;
     if (!thumb) {
         __weak YTQueueVideoCell *weakCell = cell;
         [manager loadThumbnailForVideoId:videoId completion:^(UIImage *image) {
@@ -534,13 +642,38 @@ static UIImage *YTQueueVerticalEllipsis(void) {
             }
         }];
     }
-    return cell;
+}
+
+// Updates the number, the UP NEXT label and the text of the rows on screen, fading the change in.
+- (void)refreshVisibleRowsAnimated:(BOOL)animated {
+    for (UITableViewCell *visible in self.tableView.visibleCells) {
+        if (![visible isKindOfClass:[YTQueueVideoCell class]]) continue;
+        YTQueueVideoCell *cell = (YTQueueVideoCell *)visible;
+        NSIndexPath *indexPath = [self.tableView indexPathForCell:cell];
+        if (!indexPath || indexPath.section != YTQueueSectionItems || indexPath.row >= (NSInteger)self.items.count) continue;
+        NSString *oldNumber = cell.indexLabel.text;
+        CGFloat oldBadge = cell.badgeLabel.alpha;
+        [self configureVideoCell:cell row:indexPath.row];
+        if (!animated) continue;
+        if (![oldNumber isEqualToString:cell.indexLabel.text]) {
+            NSString *newNumber = cell.indexLabel.text;
+            cell.indexLabel.text = oldNumber;
+            [UIView transitionWithView:cell.indexLabel duration:0.25 options:UIViewAnimationOptionTransitionCrossDissolve animations:^{
+                cell.indexLabel.text = newNumber;
+            } completion:nil];
+        }
+        CGFloat newBadge = cell.badgeLabel.alpha;
+        if (newBadge != oldBadge) {
+            cell.badgeLabel.alpha = oldBadge;
+            [UIView animateWithDuration:0.25 animations:^{ cell.badgeLabel.alpha = newBadge; }];
+        }
+    }
 }
 
 #pragma mark Actions
 
 - (BOOL)tableView:(UITableView *)tableView shouldHighlightRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (indexPath.section == YTQueueSectionSettings) return indexPath.row == 0 || self.items.count > 0;
+    if (indexPath.section == YTQueueSectionSettings) return YES;
     return self.items.count > 0;
 }
 
@@ -548,8 +681,7 @@ static UIImage *YTQueueVerticalEllipsis(void) {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
 
     if (indexPath.section == YTQueueSectionSettings) {
-        if (indexPath.row == 0) [self.navigationController pushViewController:[[YTQueueSettingsViewController alloc] init] animated:YES];
-        else [self confirmClear];
+        [self.navigationController pushViewController:[[YTQueueSettingsViewController alloc] init] animated:YES];
         return;
     }
 
@@ -623,6 +755,15 @@ static UIImage *YTQueueVerticalEllipsis(void) {
 }
 
 - (void)tableView:(UITableView *)tableView moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath toIndexPath:(NSIndexPath *)destinationIndexPath {
+    // The table has already moved the row; keep our copy in the same order, so the change from the
+    // queue only renumbers the rows (with a fade) instead of reloading the list.
+    NSMutableArray *items = [self.items mutableCopy];
+    if (sourceIndexPath.row < (NSInteger)items.count && destinationIndexPath.row < (NSInteger)items.count) {
+        id item = items[sourceIndexPath.row];
+        [items removeObjectAtIndex:sourceIndexPath.row];
+        [items insertObject:item atIndex:destinationIndexPath.row];
+        _items = items;
+    }
     [[YTQueueManager sharedManager] moveItemFromIndex:sourceIndexPath.row toIndex:destinationIndexPath.row];
 }
 
