@@ -49,6 +49,11 @@ extern NSString *const YTQueueItemAuthorKey;  // NSString, the channel name, may
 // Opens the first queued video. It stays in the queue until the player shows it playing
 // (confirmPlaybackOfVideoId:), so a video that fails to open isn't lost. Returns NO when empty.
 - (BOOL)playNext;
+// Same, choosing how to open it first: YouTube's in-app navigation (works on the end screen and with
+// the screen off) or a vnd.youtube link. If the video doesn't start, the other way is tried.
+- (BOOL)playNextPreferringInApp:(BOOL)inApp;
+// Opens the pending video again right away, in the app (used when YouTube started another video).
+- (void)retryPendingNow;
 
 // The video YTQueue asked the player to open and hasn't seen playing yet.
 @property (nonatomic, copy, readonly, nullable) NSString *pendingVideoId;

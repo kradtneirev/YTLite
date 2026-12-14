@@ -28,6 +28,7 @@ static NSString *const kPlayerButtonKey = @"YTQueue_showPlayerButton";
     NSMutableArray<NSDictionary *> *_items;
     NSTimeInterval _pendingSince;
     NSUInteger _pendingAttempts;
+    BOOL _pendingLastInApp;
     NSCache<NSString *, UIImage *> *_thumbnails;
     NSMutableDictionary<NSString *, NSMutableArray *> *_thumbnailWaiters;
     NSMutableSet<NSString *> *_detailsRequested;
@@ -286,6 +287,10 @@ static NSString *const kPlayerButtonKey = @"YTQueue_showPlayerButton";
 }
 
 - (BOOL)playNext {
+    return [self playNextPreferringInApp:NO];
+}
+
+- (BOOL)playNextPreferringInApp:(BOOL)inApp {
     NSDictionary *next;
     @synchronized (self) { next = _items.firstObject; }
     NSString *videoId = next[YTQueueItemVideoIdKey];
@@ -294,8 +299,15 @@ static NSString *const kPlayerButtonKey = @"YTQueue_showPlayerButton";
     _pendingVideoId = [videoId copy];
     _pendingSince = [NSDate timeIntervalSinceReferenceDate];
     _pendingAttempts = 1;
-    [self openVideoId:videoId preferInApp:NO];
+    _pendingLastInApp = [self openVideoId:videoId preferInApp:inApp];
     return YES;
+}
+
+- (void)retryPendingNow {
+    if (!_pendingVideoId || _pendingAttempts >= 4) return;
+    _pendingAttempts++;
+    _pendingSince = [NSDate timeIntervalSinceReferenceDate];
+    _pendingLastInApp = [self openVideoId:_pendingVideoId preferInApp:YES];
 }
 
 - (void)confirmPlaybackOfVideoId:(NSString *)videoId {
@@ -317,22 +329,25 @@ static NSString *const kPlayerButtonKey = @"YTQueue_showPlayerButton";
 - (void)checkPendingPlayback {
     if (!_pendingVideoId) return;
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (now - _pendingSince < 6.0) return;
-    if (_pendingAttempts < 2) {
+    if (now - _pendingSince < 3.0) return;
+    if (_pendingAttempts < 3) {
+        // Didn't start: try the other way this time.
         _pendingAttempts++;
         _pendingSince = now;
-        [self openVideoId:_pendingVideoId preferInApp:YES];
+        _pendingLastInApp = [self openVideoId:_pendingVideoId preferInApp:!_pendingLastInApp];
         return;
     }
     // Gave up: the video stays in the queue for next time.
     _pendingVideoId = nil;
 }
 
-- (void)openVideoId:(NSString *)videoId preferInApp:(BOOL)preferInApp {
+// Returns YES when the video was opened with the in-app way, NO when with a link.
+- (BOOL)openVideoId:(NSString *)videoId preferInApp:(BOOL)preferInApp {
     BOOL active = [UIApplication sharedApplication].applicationState == UIApplicationStateActive;
     // A link can't open while the app is in the background (screen off), so use the in-app way there.
-    if ((preferInApp || !active) && self.inAppPlayHandler && self.inAppPlayHandler(videoId)) return;
+    if ((preferInApp || !active) && self.inAppPlayHandler && self.inAppPlayHandler(videoId)) return YES;
     [self playVideoId:videoId];
+    return NO;
 }
 
 - (void)playVideoId:(NSString *)videoId {

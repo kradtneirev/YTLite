@@ -166,7 +166,14 @@ static void ytq_handlePlayerTime(YTPlayerViewController *player, BOOL adOrLive, 
         if (previousEnded && manager.autoPlayEnabled && manager.count > 0 && !manager.pendingVideoId
             && ![manager containsVideoId:currentId]) {
             ytq_finishedVideoId = previous;
-            [manager playNext];
+            [manager playNextPreferringInApp:YES];
+            return;
+        }
+        // We already asked for the queued video, but YouTube's "Play next" countdown started its own
+        // pick first: switch to the queued one straight away.
+        if ([ytq_finishedVideoId isEqualToString:previous] && manager.pendingVideoId
+            && ![manager.pendingVideoId isEqualToString:currentId] && ![manager containsVideoId:currentId]) {
+            [manager retryPendingNow];
             return;
         }
     }
@@ -197,7 +204,9 @@ static void ytq_handlePlayerTime(YTPlayerViewController *player, BOOL adOrLive, 
     while (manager.count > 0 && [manager.items.firstObject[YTQueueItemVideoIdKey] isEqualToString:currentId]) {
         [manager removeItemAtIndex:0];
     }
-    [manager playNext];
+    // Open it with YouTube's own navigation: it works on the end screen (where a link can be
+    // ignored) and replaces the "Play next" countdown at once, so no countdown is shown.
+    [manager playNextPreferringInApp:YES];
 }
 
 static void ytq_checkForVideoEnd(YTPlayerViewController *player, YTSingleVideoController *video, YTSingleVideoTime *time) {
@@ -1102,7 +1111,45 @@ static BOOL ytq_presentQueueSheet(void) {
     return sheet.showing;
 }
 
+// YouTube's "Play next" end screen starts an 8-second countdown. While the queue has videos, that
+// countdown is not started at all: YTQueue opens the next queued video itself. The countdown
+// methods aren't in public headers, so the ones that take no arguments and have "ountdown" in their
+// name are wrapped at launch; anything else is left alone.
+static void ytq_skipAutonavCountdowns(void) {
+    NSArray<NSString *> *classNames = @[@"YTAutonavEndscreenController", @"YTAutonavEndscreenView",
+                                        @"YTAutonavEndscreenCountdownView", @"YTAutonavCountdownController"];
+    for (NSString *className in classNames) {
+        Class cls = NSClassFromString(className);
+        if (!cls) continue;
+        unsigned int count = 0;
+        Method *methods = class_copyMethodList(cls, &count);
+        for (unsigned int i = 0; i < count; i++) {
+            Method method = methods[i];
+            NSString *name = NSStringFromSelector(method_getName(method));
+            if ([name rangeOfString:@"ountdown"].location == NSNotFound) continue;
+            if ([name hasSuffix:@":"] || method_getNumberOfArguments(method) != 2) continue;
+            char returnType[8] = {0};
+            method_getReturnType(method, returnType, sizeof(returnType));
+            if (strcmp(returnType, "v") != 0) continue;
+            NSString *lower = name.lowercaseString;
+            if (![lower hasPrefix:@"start"] && ![lower hasPrefix:@"begin"] && ![lower hasPrefix:@"show"]
+                && ![lower hasPrefix:@"resume"]) continue;
+
+            SEL selector = method_getName(method);
+            IMP original = method_getImplementation(method);
+            IMP replacement = imp_implementationWithBlock(^(id object) {
+                YTQueueManager *manager = [YTQueueManager sharedManager];
+                if (manager.autoPlayEnabled && (manager.count > 0 || manager.pendingVideoId)) return;
+                ((void (*)(id, SEL))original)(object, selector);
+            });
+            method_setImplementation(method, replacement);
+        }
+        free(methods);
+    }
+}
+
 %ctor {
+    ytq_skipAutonavCountdowns();
     [YTQueueManager sharedManager].currentVideoProvider = ^NSDictionary *{
         YTPlayerViewController *player = ytq_mainPlayer;
         if (!ytq_isMainWatchPlayer(player)) return nil;
