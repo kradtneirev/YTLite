@@ -109,6 +109,17 @@ static BOOL ytq_isMainWatchPlayer(YTPlayerViewController *player) {
     return YES;
 }
 
+// The watch page player, also while the page is scrolled down to the videos below it
+// (YouTube can move the player out of the watch view then).
+static BOOL ytq_isWatchPlayer(YTPlayerViewController *player) {
+    if (ytq_isMainWatchPlayer(player)) return YES;
+    if (!player || player != ytq_mainPlayer || !player.isViewLoaded) return NO;
+    if ([player respondsToSelector:@selector(isInlinePlaybackActive)] && [player isInlinePlaybackActive]) return NO;
+    Class shortsClass = NSClassFromString(@"YTShortsPlayerViewController");
+    if (shortsClass && [player.parentViewController isKindOfClass:shortsClass]) return NO;
+    return YES;
+}
+
 static BOOL ytq_isAdOrLive(YTPlayerViewController *player, YTSingleVideoController *video) {
     if ([player respondsToSelector:@selector(isPlayingAd)] && [player isPlayingAd]) return YES;
 
@@ -131,7 +142,7 @@ static NSString *ytq_reachedEndVideoId;    // video seen at its very end (YouTub
 // few updates in the background, and seeking straight to the end can skip the last ones).
 // When the main video reaches its end and the queue has videos, the first queued video is opened.
 static void ytq_handlePlayerTime(YTPlayerViewController *player, BOOL adOrLive, CGFloat now, CGFloat total) {
-    if (!ytq_isMainWatchPlayer(player)) return;
+    if (!ytq_isWatchPlayer(player)) return;
     ytq_mainPlayer = player;
 
     YTQueueManager *manager = [YTQueueManager sharedManager];
@@ -166,6 +177,7 @@ static void ytq_handlePlayerTime(YTPlayerViewController *player, BOOL adOrLive, 
         if (previousEnded && manager.autoPlayEnabled && manager.count > 0 && !manager.pendingVideoId
             && ![manager containsVideoId:currentId]) {
             ytq_finishedVideoId = previous;
+            [manager logEvent:[NSString stringWithFormat:@"YouTube started %@ after %@ ended", currentId, previous]];
             [manager playNextPreferringInApp:YES];
             return;
         }
@@ -173,6 +185,7 @@ static void ytq_handlePlayerTime(YTPlayerViewController *player, BOOL adOrLive, 
         // pick first: switch to the queued one straight away.
         if ([ytq_finishedVideoId isEqualToString:previous] && manager.pendingVideoId
             && ![manager.pendingVideoId isEqualToString:currentId] && ![manager containsVideoId:currentId]) {
+            [manager logEvent:[NSString stringWithFormat:@"YouTube started %@ instead of %@", currentId, manager.pendingVideoId]];
             [manager retryPendingNow];
             return;
         }
@@ -206,11 +219,12 @@ static void ytq_handlePlayerTime(YTPlayerViewController *player, BOOL adOrLive, 
     }
     // Open it with YouTube's own navigation: it works on the end screen (where a link can be
     // ignored) and replaces the "Play next" countdown at once, so no countdown is shown.
+    [manager logEvent:[NSString stringWithFormat:@"end of %@ at %.1f/%.1f", currentId, now, total]];
     [manager playNextPreferringInApp:YES];
 }
 
 static void ytq_checkForVideoEnd(YTPlayerViewController *player, YTSingleVideoController *video, YTSingleVideoTime *time) {
-    if (!ytq_isMainWatchPlayer(player)) return;
+    if (!ytq_isWatchPlayer(player)) return;
     ytq_handlePlayerTime(player, ytq_isAdOrLive(player, video), time.time, video.totalMediaTime);
 }
 
@@ -219,7 +233,7 @@ static void ytq_pollMainPlayer(void) {
     [manager checkPendingPlayback];
 
     YTPlayerViewController *player = ytq_mainPlayer;
-    if (!ytq_isMainWatchPlayer(player)) return;
+    if (!ytq_isWatchPlayer(player)) return;
     if (![player respondsToSelector:@selector(currentVideoMediaTime)] || ![player respondsToSelector:@selector(currentVideoTotalMediaTime)]) return;
     if (manager.count == 0 && !manager.pendingVideoId) return;
     ytq_handlePlayerTime(player, ytq_isAdOrLive(player, nil), [player currentVideoMediaTime], [player currentVideoTotalMediaTime]);
@@ -1111,45 +1125,163 @@ static BOOL ytq_presentQueueSheet(void) {
     return sheet.showing;
 }
 
-// YouTube's "Play next" end screen starts an 8-second countdown. While the queue has videos, that
-// countdown is not started at all: YTQueue opens the next queued video itself. The countdown
-// methods aren't in public headers, so the ones that take no arguments and have "ountdown" in their
-// name are wrapped at launch; anything else is left alone.
-static void ytq_skipAutonavCountdowns(void) {
-    NSArray<NSString *> *classNames = @[@"YTAutonavEndscreenController", @"YTAutonavEndscreenView",
-                                        @"YTAutonavEndscreenCountdownView", @"YTAutonavCountdownController"];
-    for (NSString *className in classNames) {
-        Class cls = NSClassFromString(className);
-        if (!cls) continue;
-        unsigned int count = 0;
-        Method *methods = class_copyMethodList(cls, &count);
-        for (unsigned int i = 0; i < count; i++) {
-            Method method = methods[i];
-            NSString *name = NSStringFromSelector(method_getName(method));
-            if ([name rangeOfString:@"ountdown"].location == NSNotFound) continue;
-            if ([name hasSuffix:@":"] || method_getNumberOfArguments(method) != 2) continue;
-            char returnType[8] = {0};
-            method_getReturnType(method, returnType, sizeof(returnType));
-            if (strcmp(returnType, "v") != 0) continue;
-            NSString *lower = name.lowercaseString;
-            if (![lower hasPrefix:@"start"] && ![lower hasPrefix:@"begin"] && ![lower hasPrefix:@"show"]
-                && ![lower hasPrefix:@"resume"]) continue;
+#pragma mark - End of video: seeking to the end and the "Play next" end screen
 
-            SEL selector = method_getName(method);
-            IMP original = method_getImplementation(method);
-            IMP replacement = imp_implementationWithBlock(^(id object) {
-                YTQueueManager *manager = [YTQueueManager sharedManager];
-                if (manager.autoPlayEnabled && (manager.count > 0 || manager.pendingVideoId)) return;
-                ((void (*)(id, SEL))original)(object, selector);
-            });
-            method_setImplementation(method, replacement);
-        }
-        free(methods);
+static NSTimeInterval ytq_lastAdvanceTime;
+
+// Moves on to the first queued video now, if the queue has one to play. Returns YES when the
+// queue takes over (or is already opening a video), so YouTube's own next step can be skipped.
+static BOOL ytq_advanceQueueNow(YTPlayerViewController *player, NSString *reason) {
+    YTQueueManager *manager = [YTQueueManager sharedManager];
+    if (!manager.autoPlayEnabled) return NO;
+    if (manager.pendingVideoId) {
+        [manager logEvent:[NSString stringWithFormat:@"%@: already opening %@", reason, manager.pendingVideoId]];
+        return YES;
     }
+    if (manager.count == 0) return NO;
+
+    NSString *currentId = player ? ytq_contentVideoId(player) : nil;
+    NSUInteger playable = 0;
+    for (NSDictionary *item in manager.items) {
+        if (![item[YTQueueItemVideoIdKey] isEqualToString:currentId]) playable++;
+    }
+    if (playable == 0) return NO;
+
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - ytq_lastAdvanceTime < 2.0) return YES; // the same end reported twice
+    ytq_lastAdvanceTime = now;
+
+    [manager logEvent:[NSString stringWithFormat:@"%@ (%@)", reason, currentId ?: @"?"]];
+    if (currentId) ytq_finishedVideoId = currentId;
+    while (manager.count > 0 && [manager.items.firstObject[YTQueueItemVideoIdKey] isEqualToString:currentId]) {
+        [manager removeItemAtIndex:0];
+    }
+    return [manager playNextPreferringInApp:YES];
+}
+
+// A seek on the watch player to its last second, while the queue has videos: open the queue
+// instead, before YouTube reaches its end screen. Returns YES when the seek should be skipped.
+static BOOL ytq_handleSeek(id object, CGFloat time, NSString *method) {
+    YTPlayerViewController *player = (YTPlayerViewController *)object;
+    if (!ytq_isWatchPlayer(player)) return NO;
+    YTQueueManager *manager = [YTQueueManager sharedManager];
+    if (!manager.autoPlayEnabled || (manager.count == 0 && !manager.pendingVideoId)) return NO;
+    if ([player respondsToSelector:@selector(isPlayingAd)] && [player isPlayingAd]) return NO;
+    if (![player respondsToSelector:@selector(currentVideoTotalMediaTime)]) return NO;
+
+    CGFloat total = [player currentVideoTotalMediaTime];
+    [manager logEvent:[NSString stringWithFormat:@"%@ %.1f of %.1f", method, time, total]];
+    if (total < 10.0 || time < total - 1.0) return NO;
+    if (ytq_isAdOrLive(player, nil)) return NO;
+    return ytq_advanceQueueNow(player, @"seek to end");
+}
+
+static NSMutableDictionary<NSString *, NSValue *> *ytq_originalIMPs;
+
+static IMP ytq_originalIMP(Class cls, SEL selector) {
+    return [ytq_originalIMPs[[NSString stringWithFormat:@"%@ %@", NSStringFromClass(cls), NSStringFromSelector(selector)]] pointerValue];
+}
+
+// Swaps in a replacement only when the method exists and its argument types are exactly the ones
+// given (for example "d" or "di"), so a YouTube update that changes a method never gets called wrongly.
+static BOOL ytq_swizzle(NSString *className, NSString *selectorName, const char *returnType, const char *argumentTypes, id block) {
+    YTQueueManager *manager = [YTQueueManager sharedManager];
+    Class cls = NSClassFromString(className);
+    SEL selector = NSSelectorFromString(selectorName);
+    Method method = cls ? class_getInstanceMethod(cls, selector) : NULL;
+    if (!method) {
+        [manager logEvent:[NSString stringWithFormat:@"hook: %@ %@ not found", className, selectorName]];
+        return NO;
+    }
+
+    char type[32] = {0};
+    method_getReturnType(method, type, sizeof(type));
+    BOOL matches = strcmp(type, returnType) == 0;
+    unsigned int count = method_getNumberOfArguments(method);
+    size_t expected = strlen(argumentTypes);
+    if (count != expected + 2) matches = NO;
+    NSMutableString *found = [NSMutableString stringWithUTF8String:type];
+    for (unsigned int i = 2; i < count; i++) {
+        method_getArgumentType(method, i, type, sizeof(type));
+        [found appendFormat:@",%s", type];
+        if (i - 2 < expected && !(strlen(type) == 1 && type[0] == argumentTypes[i - 2])) matches = NO;
+    }
+    if (!matches) {
+        [manager logEvent:[NSString stringWithFormat:@"hook: %@ %@ skipped (%@)", className, selectorName, found]];
+        return NO;
+    }
+
+    // Keep the class's own implementation (or its superclass's) to call through.
+    IMP original = method_getImplementation(method);
+    if (!ytq_originalIMPs) ytq_originalIMPs = [NSMutableDictionary dictionary];
+    ytq_originalIMPs[[NSString stringWithFormat:@"%@ %@", className, selectorName]] = [NSValue valueWithPointer:(const void *)original];
+    IMP replacement = imp_implementationWithBlock(block);
+    if (!class_addMethod(cls, selector, replacement, method_getTypeEncoding(method))) {
+        method_setImplementation(method, replacement);
+    }
+    [manager logEvent:[NSString stringWithFormat:@"hook: %@ %@ on", className, selectorName]];
+    return YES;
+}
+
+static void ytq_installEndOfVideoHooks(void) {
+    Class playerClass = NSClassFromString(@"YTPlayerViewController");
+
+    // Seeking the timeline to the end.
+    ytq_swizzle(@"YTPlayerViewController", @"seekToTime:", "v", "d", ^(id object, double time) {
+        if (ytq_handleSeek(object, time, @"seekToTime")) return;
+        ((void (*)(id, SEL, double))ytq_originalIMP(playerClass, @selector(seekToTime:)))(object, @selector(seekToTime:), time);
+    });
+    ytq_swizzle(@"YTPlayerViewController", @"scrubToTime:", "v", "d", ^(id object, double time) {
+        if (ytq_handleSeek(object, time, @"scrubToTime")) return;
+        ((void (*)(id, SEL, double))ytq_originalIMP(playerClass, @selector(scrubToTime:)))(object, @selector(scrubToTime:), time);
+    });
+    SEL seekSource = NSSelectorFromString(@"seekToTime:seekSource:");
+    if (!ytq_swizzle(@"YTPlayerViewController", @"seekToTime:seekSource:", "v", "di", ^(id object, double time, int source) {
+        if (ytq_handleSeek(object, time, @"seekToTime:seekSource")) return;
+        ((void (*)(id, SEL, double, int))ytq_originalIMP(playerClass, seekSource))(object, seekSource, time, source);
+    })) {
+        ytq_swizzle(@"YTPlayerViewController", @"seekToTime:seekSource:", "v", "dq", ^(id object, double time, long long source) {
+            if (ytq_handleSeek(object, time, @"seekToTime:seekSource")) return;
+            ((void (*)(id, SEL, double, long long))ytq_originalIMP(playerClass, seekSource))(object, seekSource, time, source);
+        });
+    }
+    SEL seekTolerance = NSSelectorFromString(@"seekToTime:toleranceBefore:toleranceAfter:seekSource:");
+    if (!ytq_swizzle(@"YTPlayerViewController", @"seekToTime:toleranceBefore:toleranceAfter:seekSource:", "v", "dddi",
+                     ^(id object, double time, double before, double after, int source) {
+        if (ytq_handleSeek(object, time, @"seekToTime:tolerance")) return;
+        ((void (*)(id, SEL, double, double, double, int))ytq_originalIMP(playerClass, seekTolerance))(object, seekTolerance, time, before, after, source);
+    })) {
+        ytq_swizzle(@"YTPlayerViewController", @"seekToTime:toleranceBefore:toleranceAfter:seekSource:", "v", "dddq",
+                    ^(id object, double time, double before, double after, long long source) {
+            if (ytq_handleSeek(object, time, @"seekToTime:tolerance")) return;
+            ((void (*)(id, SEL, double, double, double, long long))ytq_originalIMP(playerClass, seekTolerance))(object, seekTolerance, time, before, after, source);
+        });
+    }
+
+    // The "Play next" end screen: when the video finishes, YouTube starts its countdown here.
+    // While the queue has videos, the countdown isn't started and the queue plays instead.
+    Class endscreenClass = NSClassFromString(@"YTAutonavEndscreenController");
+    ytq_swizzle(@"YTAutonavEndscreenController", @"videoDidFinish", "v", "", ^(id object) {
+        YTPlayerViewController *player = ytq_mainPlayer;
+        if (ytq_isWatchPlayer(player) && ytq_advanceQueueNow(player, @"end screen")) return;
+        [[YTQueueManager sharedManager] logEvent:@"end screen: YouTube's countdown"];
+        ((void (*)(id, SEL))ytq_originalIMP(endscreenClass, @selector(videoDidFinish)))(object, @selector(videoDidFinish));
+    });
+
+    // If YouTube's own next step still runs, have it pick the queued video.
+    Class autonavClass = NSClassFromString(@"YTAutoplayAutonavController");
+    ytq_swizzle(@"YTAutoplayAutonavController", @"autonavEndpoint", "@", "", ^id(id object) {
+        id original = ((id (*)(id, SEL))ytq_originalIMP(autonavClass, @selector(autonavEndpoint)))(object, @selector(autonavEndpoint));
+        return ytq_queuedAutoplayCommand(original) ?: original;
+    });
+    ytq_swizzle(@"YTAutoplayAutonavController", @"nextEndpointForAutonav", "@", "", ^id(id object) {
+        id original = ((id (*)(id, SEL))ytq_originalIMP(autonavClass, @selector(nextEndpointForAutonav)))(object, @selector(nextEndpointForAutonav));
+        return ytq_queuedAutoplayCommand(original) ?: original;
+    });
 }
 
 %ctor {
-    ytq_skipAutonavCountdowns();
+    ytq_installEndOfVideoHooks();
     [YTQueueManager sharedManager].currentVideoProvider = ^NSDictionary *{
         YTPlayerViewController *player = ytq_mainPlayer;
         if (!ytq_isMainWatchPlayer(player)) return nil;

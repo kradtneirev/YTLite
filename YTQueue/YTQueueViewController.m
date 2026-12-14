@@ -829,6 +829,7 @@ typedef NS_ENUM(NSInteger, YTQueueSettingsSection) {
     YTQueueSettingsSectionPlayback = 0,
     YTQueueSettingsSectionAdding,
     YTQueueSettingsSectionShowing,
+    YTQueueSettingsSectionHelp,
     YTQueueSettingsSectionCount
 };
 
@@ -861,6 +862,7 @@ typedef NS_ENUM(NSInteger, YTQueueSettingToggle) {
         case YTQueueSettingsSectionPlayback: return 1;
         case YTQueueSettingsSectionAdding: return 3;
         case YTQueueSettingsSectionShowing: return 4;
+        case YTQueueSettingsSectionHelp: return 1;
         default: return 0;
     }
 }
@@ -870,6 +872,7 @@ typedef NS_ENUM(NSInteger, YTQueueSettingToggle) {
         case YTQueueSettingsSectionPlayback: return @"Playback";
         case YTQueueSettingsSectionAdding: return @"Adding videos";
         case YTQueueSettingsSectionShowing: return @"Queue on screen";
+        case YTQueueSettingsSectionHelp: return @"Help";
         default: return nil;
     }
 }
@@ -878,6 +881,7 @@ typedef NS_ENUM(NSInteger, YTQueueSettingToggle) {
     switch (section) {
         case YTQueueSettingsSectionPlayback: return @"When a video ends, the first video in the queue plays next instead of YouTube's autoplay pick.";
         case YTQueueSettingsSectionAdding: return @"On any video, tap ⋯ or press and hold it, then tap Add to YTQueue.";
+        case YTQueueSettingsSectionHelp: return @"If the queue doesn't play when a video ends, copy the log right after it happens and paste it in a message.";
         default: return nil;
     }
 }
@@ -922,6 +926,13 @@ typedef NS_ENUM(NSInteger, YTQueueSettingToggle) {
             return cell;
         }
 
+        case YTQueueSettingsSectionHelp: {
+            UITableViewCell *cell = [self cellWithTitle:@"Copy playback log" symbol:@"doc.on.doc"];
+            cell.textLabel.textColor = self.view.tintColor;
+            cell.imageView.tintColor = self.view.tintColor;
+            return cell;
+        }
+
         default:
             switch (indexPath.row) {
                 case 0: return [self toggleCellWithTitle:@"Queue under the video" symbol:@"rectangle.bottomhalf.inset.fill" tag:YTQueueSettingToggleWatchPanel on:manager.showWatchPanelEnabled];
@@ -947,6 +958,12 @@ typedef NS_ENUM(NSInteger, YTQueueSettingToggle) {
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     YTQueueManager *manager = [YTQueueManager sharedManager];
+
+    if (indexPath.section == YTQueueSettingsSectionHelp) {
+        [UIPasteboard generalPasteboard].string = [manager debugLogText];
+        [self showMessage:@"Playback log copied."];
+        return;
+    }
 
     if (indexPath.section == YTQueueSettingsSectionAdding && indexPath.row == 0) {
         NSDictionary *current = manager.currentVideoProvider ? manager.currentVideoProvider() : nil;

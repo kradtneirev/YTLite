@@ -66,6 +66,11 @@ extern NSString *const YTQueueItemAuthorKey;  // NSString, the channel name, may
 // app plays in the background. Returns NO when it couldn't.
 @property (nonatomic, copy, nullable) BOOL (^inAppPlayHandler)(NSString *videoId);
 
+// A short in-memory log of what happens around the end of a video (last 120 lines), so it can be
+// copied from Settings when something doesn't work as expected.
+- (void)logEvent:(NSString *)event;
+- (NSString *)debugLogText;
+
 // Opens a video in the YouTube app's own player.
 - (void)playVideoId:(NSString *)videoId;
 

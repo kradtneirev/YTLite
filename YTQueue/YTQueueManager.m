@@ -24,6 +24,10 @@ static NSString *const kPlayerButtonKey = @"YTQueue_showPlayerButton";
 + (UIViewController *)topViewControllerForPresenting;
 @end
 
+#ifndef YTQ_VERSION
+#define YTQ_VERSION "?"
+#endif
+
 @implementation YTQueueManager {
     NSMutableArray<NSDictionary *> *_items;
     NSTimeInterval _pendingSince;
@@ -32,6 +36,7 @@ static NSString *const kPlayerButtonKey = @"YTQueue_showPlayerButton";
     NSCache<NSString *, UIImage *> *_thumbnails;
     NSMutableDictionary<NSString *, NSMutableArray *> *_thumbnailWaiters;
     NSMutableSet<NSString *> *_detailsRequested;
+    NSMutableArray<NSString *> *_debugLog;
 }
 
 + (instancetype)sharedManager {
@@ -300,6 +305,7 @@ static NSString *const kPlayerButtonKey = @"YTQueue_showPlayerButton";
     _pendingSince = [NSDate timeIntervalSinceReferenceDate];
     _pendingAttempts = 1;
     _pendingLastInApp = [self openVideoId:videoId preferInApp:inApp];
+    [self logEvent:[NSString stringWithFormat:@"playNext %@ via %@", videoId, _pendingLastInApp ? @"in-app" : @"link"]];
     return YES;
 }
 
@@ -308,10 +314,12 @@ static NSString *const kPlayerButtonKey = @"YTQueue_showPlayerButton";
     _pendingAttempts++;
     _pendingSince = [NSDate timeIntervalSinceReferenceDate];
     _pendingLastInApp = [self openVideoId:_pendingVideoId preferInApp:YES];
+    [self logEvent:[NSString stringWithFormat:@"retry %@ now via %@", _pendingVideoId, _pendingLastInApp ? @"in-app" : @"link"]];
 }
 
 - (void)confirmPlaybackOfVideoId:(NSString *)videoId {
     if (!_pendingVideoId || ![videoId isEqualToString:_pendingVideoId]) return;
+    [self logEvent:[NSString stringWithFormat:@"started %@", videoId]];
     _pendingVideoId = nil;
     BOOL removed = NO;
     @synchronized (self) {
@@ -335,9 +343,11 @@ static NSString *const kPlayerButtonKey = @"YTQueue_showPlayerButton";
         _pendingAttempts++;
         _pendingSince = now;
         _pendingLastInApp = [self openVideoId:_pendingVideoId preferInApp:!_pendingLastInApp];
+        [self logEvent:[NSString stringWithFormat:@"not started, retry %@ via %@", _pendingVideoId, _pendingLastInApp ? @"in-app" : @"link"]];
         return;
     }
     // Gave up: the video stays in the queue for next time.
+    [self logEvent:[NSString stringWithFormat:@"gave up on %@", _pendingVideoId]];
     _pendingVideoId = nil;
 }
 
@@ -446,6 +456,31 @@ static NSString *const kPlayerButtonKey = @"YTQueue_showPlayerButton";
     NSTextCheckingResult *match = [regex firstMatchInString:string options:0 range:NSMakeRange(0, string.length)];
     if (!match || match.numberOfRanges < 2) return nil;
     return [string substringWithRange:[match rangeAtIndex:1]];
+}
+
+#pragma mark - Debug log
+
+- (void)logEvent:(NSString *)event {
+    static NSDateFormatter *formatter;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        formatter = [[NSDateFormatter alloc] init];
+        formatter.dateFormat = @"HH:mm:ss.S";
+    });
+    NSString *line = [NSString stringWithFormat:@"%@ %@", [formatter stringFromDate:[NSDate date]], event];
+    @synchronized (self) {
+        if (!_debugLog) _debugLog = [NSMutableArray array];
+        [_debugLog addObject:line];
+        if (_debugLog.count > 120) [_debugLog removeObjectsInRange:NSMakeRange(0, _debugLog.count - 120)];
+    }
+}
+
+- (NSString *)debugLogText {
+    NSArray<NSString *> *lines;
+    @synchronized (self) { lines = [_debugLog copy] ?: @[]; }
+    NSString *header = [NSString stringWithFormat:@"YTQueue %@ · queue %lu · pending %@ · autoplay %@",
+                        @YTQ_VERSION, (unsigned long)self.count, _pendingVideoId ?: @"-", self.autoPlayEnabled ? @"on" : @"off"];
+    return [[@[header] arrayByAddingObjectsFromArray:lines] componentsJoinedByString:@"\n"];
 }
 
 @end
