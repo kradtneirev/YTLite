@@ -124,6 +124,7 @@ static BOOL ytq_isAdOrLive(YTPlayerViewController *player, YTSingleVideoControll
 
 static NSString *ytq_lastTickVideoId;      // video the main player showed on the last update
 static CGFloat ytq_lastTickRemaining = 1e9; // seconds left in it then
+static NSString *ytq_reachedEndVideoId;    // video seen at its very end (YouTube can report 0 again on its end screen)
 
 // Called on every player time update, and twice a second from a timer as a backup (the app gets
 // few updates in the background, and seeking straight to the end can skip the last ones).
@@ -142,12 +143,23 @@ static void ytq_handlePlayerTime(YTPlayerViewController *player, BOOL adOrLive, 
         ytq_finishedVideoId = nil;
     }
 
+    // A new video started and it's the first one in the queue (YouTube's own autoplay played it,
+    // see the YTAutoplay hooks below): it leaves the queue now that it's playing.
+    if (ytq_lastTickVideoId && ![ytq_lastTickVideoId isEqualToString:currentId] && !manager.pendingVideoId
+        && [manager.items.firstObject[YTQueueItemVideoIdKey] isEqualToString:currentId]) {
+        [manager removeItemAtIndex:0];
+        ytq_finishedVideoId = nil;
+        ytq_lastTickVideoId = currentId;
+        ytq_lastTickRemaining = 1e9;
+    }
+
     // A new video started right as the last one ended, and it isn't ours: YouTube's own autoplay
     // got there first (this happens in the background). Switch to the queue.
     if (ytq_lastTickVideoId && ![ytq_lastTickVideoId isEqualToString:currentId]) {
         NSString *previous = ytq_lastTickVideoId;
-        BOOL previousEnded = ytq_lastTickRemaining < 3.0 && [ytq_armedVideoId isEqualToString:previous]
-            && ![ytq_finishedVideoId isEqualToString:previous];
+        BOOL previousEnded = (ytq_lastTickRemaining < 3.0 || [ytq_reachedEndVideoId isEqualToString:previous])
+            && [ytq_armedVideoId isEqualToString:previous] && ![ytq_finishedVideoId isEqualToString:previous];
+        ytq_reachedEndVideoId = nil;
         ytq_lastTickVideoId = currentId;
         ytq_lastTickRemaining = 1e9;
         if (previousEnded && manager.autoPlayEnabled && manager.count > 0 && !manager.pendingVideoId
@@ -164,6 +176,9 @@ static void ytq_handlePlayerTime(YTPlayerViewController *player, BOOL adOrLive, 
 
     // Arm once the video has played somewhere before its last few seconds, so a video that
     // opens right at its end (or a live stream sitting at its live edge) never triggers.
+    if (now >= total - 1.5 && [ytq_armedVideoId isEqualToString:currentId]) ytq_reachedEndVideoId = currentId;
+    if (now > 5.0 && now < total - 3.0 && [ytq_reachedEndVideoId isEqualToString:currentId]) ytq_reachedEndVideoId = nil; // really replaying
+
     if (now < total - 3.0) {
         ytq_armedVideoId = currentId;
         if ([ytq_finishedVideoId isEqualToString:currentId]) ytq_finishedVideoId = nil; // replayed
@@ -270,6 +285,44 @@ static void ytq_handlePasteboardChange(void) {
 }
 %end
 
+
+#pragma mark - YouTube's own autoplay plays the queue
+
+// The video YouTube's autoplay (and its "Play next" end screen countdown) should play next:
+// the first queued video that isn't the one playing now. nil when the queue has nothing to give.
+static id ytq_queuedAutoplayCommand(id original) {
+    YTQueueManager *manager = [YTQueueManager sharedManager];
+    if (!manager.autoPlayEnabled || manager.count == 0) return nil;
+
+    Class commandClass = NSClassFromString(@"YTICommand");
+    if (![commandClass respondsToSelector:@selector(watchNavigationEndpointWithVideoID:)]) return nil;
+    // Only stand in for a real "next video" from YouTube, so turning YouTube's autoplay off still works.
+    if (!original || ![original isKindOfClass:commandClass]) return nil;
+
+    YTPlayerViewController *player = ytq_mainPlayer;
+    NSString *currentId = player ? ytq_contentVideoId(player) : nil;
+    for (NSDictionary *item in manager.items) {
+        NSString *videoId = item[YTQueueItemVideoIdKey];
+        if (videoId.length == 11 && ![videoId isEqualToString:currentId]) {
+            return [commandClass watchNavigationEndpointWithVideoID:videoId];
+        }
+    }
+    return nil;
+}
+
+%hook YTAutoplayAutonavController
+- (id)nextEndpointForAutoplay {
+    id original = %orig;
+    return ytq_queuedAutoplayCommand(original) ?: original;
+}
+%end
+
+%hook YTAutoplayController
+- (id)autoplayEndpoint {
+    id original = %orig;
+    return ytq_queuedAutoplayCommand(original) ?: original;
+}
+%end
 
 #pragma mark - "Add to YTQueue" in a video's menu
 
