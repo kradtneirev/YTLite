@@ -110,6 +110,7 @@ static NSString *const kPlayerButtonKey = @"YTQueue_showPlayerButton";
 
     // The title from YouTube's menu is kept; the lookup also brings the channel name.
     [self fetchDetailsIfNeededForVideoId:videoId];
+    [self loadThumbnailForVideoId:videoId completion:nil];
     return YES;
 }
 
@@ -212,6 +213,17 @@ static NSString *const kPlayerButtonKey = @"YTQueue_showPlayerButton";
     NSMutableDictionary *allWaiters = _thumbnailWaiters;
     [[[NSURLSession sharedSession] dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         UIImage *image = data.length > 0 && !error ? [UIImage imageWithData:data scale:2.0] : nil;
+        if (image) {
+            // Decode now, on this background queue, so scrolling the list never waits for a JPEG.
+            UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+            format.scale = image.scale;
+            format.opaque = YES;
+            UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:image.size format:format];
+            UIImage *source = image;
+            image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+                [source drawInRect:CGRectMake(0, 0, source.size.width, source.size.height)];
+            }];
+        }
         if (image) [cache setObject:image forKey:videoId];
         NSArray *waiters;
         @synchronized (allWaiters) {
@@ -364,7 +376,15 @@ static NSString *const kPlayerButtonKey = @"YTQueue_showPlayerButton";
     });
 }
 
+- (void)prefetchThumbnails {
+    NSArray *items = self.items;
+    for (NSUInteger i = 0; i < MIN(items.count, (NSUInteger)30); i++) {
+        [self loadThumbnailForVideoId:items[i][YTQueueItemVideoIdKey] completion:nil];
+    }
+}
+
 - (void)presentQueue {
+    if ([NSThread isMainThread] && self.sheetPresenter && self.sheetPresenter()) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         UIViewController *top = [YTQueueManager topViewController];
         if (!top) return;

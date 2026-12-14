@@ -6,6 +6,7 @@
 #import "YTQueueManager.h"
 #import "YTQueueBar.h"
 #import "YTQueuePanel.h"
+#import "YTQueueSheet.h"
 
 #pragma mark - YouTube classes used here (declared only, resolved at runtime)
 
@@ -1021,8 +1022,82 @@ static void ytq_layoutWatchPanelNow(UIView *watch) {
     %orig;
     ytq_watchView = self;
     ytq_layoutWatchPanel(self);
+    YTQueueSheet *sheet = [YTQueueSheet existingSheet];
+    if (sheet.showing && sheet.hostView == self) [sheet relayout];
 }
 %end
+
+// ---------------------------------------------------------------------------------------------
+// The queue panel: slides up from the bottom to just under the playing video, like YouTube's queue.
+
+static UIViewController *ytq_viewControllerOf(UIView *view) {
+    UIResponder *responder = view;
+    while (responder) {
+        if ([responder isKindOfClass:[UIViewController class]]) return (UIViewController *)responder;
+        responder = responder.nextResponder;
+    }
+    return nil;
+}
+
+// Where the queue panel goes in `host`, or CGRectNull when it should close.
+static CGRect ytq_queueSheetFrame(UIView *host) {
+    if (!host.window || !ytq_isShowing(host)) return CGRectNull;
+    CGRect bounds = host.bounds;
+    CGFloat width = CGRectGetWidth(bounds);
+    CGFloat height = CGRectGetHeight(bounds);
+    UIEdgeInsets safe = host.safeAreaInsets;
+
+    if (host == ytq_watchView) {
+        UIView *player = ytq_playerViewIn(host);
+        if (!player || !ytq_isShowing(player)) return CGRectNull;
+        // The watch page shrinks into the mini player: close with it.
+        CGRect inWindow = [host convertRect:bounds toView:nil];
+        CGRect windowBounds = host.window.bounds;
+        if (CGRectGetWidth(inWindow) < CGRectGetWidth(windowBounds) * 0.75 ||
+            CGRectGetMinY(inWindow) > CGRectGetHeight(windowBounds) * 0.4) return CGRectNull;
+        CGRect playerFrame = player.frame;
+        if (CGRectGetWidth(playerFrame) < width * 0.75) return CGRectNull;
+
+        if (width > height) {
+            // Landscape and full screen: a side panel on the right, the video stays visible on the left.
+            CGFloat panelWidth = MIN(420.0, floor(width * 0.45));
+            return CGRectMake(width - panelWidth - safe.right, 8.0, panelWidth, height - 8.0);
+        }
+        CGFloat top = CGRectGetMaxY(playerFrame);
+        if (top > height - 240.0) top = floor(height * 0.4); // tall full screen video
+        return CGRectMake(0, top, width, height - top);
+    }
+
+    if (width > height) {
+        CGFloat panelWidth = MIN(420.0, floor(width * 0.45));
+        return CGRectMake(width - panelWidth - safe.right, 8.0, panelWidth, height - 8.0);
+    }
+    CGFloat top = MAX(safe.top + 56.0, floor(height * 0.3));
+    return CGRectMake(0, top, width, height - top);
+}
+
+static BOOL ytq_presentQueueSheet(void) {
+    YTQueueSheet *sheet = [YTQueueSheet sharedSheet];
+    sheet.frameProvider = ^CGRect(UIView *host) { return ytq_queueSheetFrame(host); };
+
+    UIView *host = nil;
+    UIViewController *parent = nil;
+    UIView *watch = ytq_watchView;
+    if (watch && !CGRectIsNull(ytq_queueSheetFrame(watch))) {
+        host = watch;
+        parent = ytq_viewControllerOf(watch);
+        sheet.staysOpenWhilePlaying = YES;
+    } else {
+        UIViewController *top = [YTQueueManager topViewController];
+        if (!top || !top.isViewLoaded || !top.view.window) return NO;
+        host = top.view;
+        parent = top;
+        sheet.staysOpenWhilePlaying = NO;
+        if (CGRectIsNull(ytq_queueSheetFrame(host))) return NO;
+    }
+    [sheet showInView:host parentViewController:parent];
+    return sheet.showing;
+}
 
 %ctor {
     [YTQueueManager sharedManager].currentVideoProvider = ^NSDictionary *{
@@ -1043,6 +1118,16 @@ static void ytq_layoutWatchPanelNow(UIView *watch) {
         return ytq_openVideoInApp(videoId);
     };
 
+    [YTQueueManager sharedManager].sheetPresenter = ^BOOL {
+        return ytq_presentQueueSheet();
+    };
+
+    // Build the queue panel and load thumbnails shortly after launch, so the first open is instant.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [YTQueueSheet sharedSheet];
+        [[YTQueueManager sharedManager] prefetchThumbnails];
+    });
+
     // Backup end check, and retries for a queued video that didn't open.
     [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer) {
         ytq_pollMainPlayer();
@@ -1059,6 +1144,9 @@ static void ytq_layoutWatchPanelNow(UIView *watch) {
         for (UIView *overlay in ytq_overlaysWithButton.allObjects) {
             if (overlay.window) ytq_syncPlayerQueueButtonVisibility((YTMainAppControlsOverlayView *)overlay, YES);
         }
+        // Follow the video when it moves, and close with it when it shrinks to the mini player.
+        YTQueueSheet *sheet = [YTQueueSheet existingSheet];
+        if (sheet.showing) [sheet relayout];
     }];
 
     // The mini player can open or close without the tab bar laying out again, so check now and then.

@@ -1,5 +1,6 @@
 #import "YTQueueViewController.h"
 #import "YTQueueManager.h"
+#import "YTQueueSheet.h"
 
 static CGFloat const kVideoRowHeight = 88.0;
 static CGFloat const kThumbWidth = 128.0;
@@ -148,6 +149,7 @@ static UIImage *YTQueueVerticalEllipsis(void) {
 @property (nonatomic, strong) UILabel *subtitleLabel;
 @property (nonatomic, strong) UIImageView *chevronView;
 @property (nonatomic, assign) BOOL centered;
+@property (nonatomic, assign) BOOL hidesChevron;
 @end
 
 @implementation YTQueueCardCell
@@ -208,7 +210,7 @@ static UIImage *YTQueueVerticalEllipsis(void) {
         return;
     }
 
-    _chevronView.hidden = NO;
+    _chevronView.hidden = _hidesChevron;
     _titleLabel.textAlignment = NSTextAlignmentNatural;
     _subtitleLabel.textAlignment = NSTextAlignmentNatural;
     _iconView.frame = CGRectMake(12, (height - 36) / 2.0, 36, 36);
@@ -241,6 +243,7 @@ static UIImage *YTQueueVerticalEllipsis(void) {
     UIButton *_playButton;
     UIButton *_shuffleButton;
     BOOL _reloadPending;
+    NSArray<NSDictionary *> *_items;
 }
 
 - (instancetype)init {
@@ -252,7 +255,7 @@ static UIImage *YTQueueVerticalEllipsis(void) {
 
     self.title = @"Queue";
     self.navigationItem.leftBarButtonItem = self.editButtonItem;
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(close)];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose target:self action:@selector(close)];
     self.navigationItem.backBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Queue" style:UIBarButtonItemStylePlain target:nil action:nil];
 
     UITableView *table = self.tableView;
@@ -277,12 +280,42 @@ static UIImage *YTQueueVerticalEllipsis(void) {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
+- (BOOL)inQueuePanel {
+    return self.navigationController && self.navigationController == [YTQueueSheet sharedSheet].navigationController;
+}
+
 - (void)close {
-    [self dismissViewControllerAnimated:YES completion:nil];
+    [self leaveKeepingPanel:NO then:nil];
+}
+
+// Closes the queue, then runs `block`. The panel under the video can stay open, like YouTube's.
+- (void)leaveKeepingPanel:(BOOL)keep then:(void (^)(void))block {
+    if ([self inQueuePanel]) {
+        YTQueueSheet *sheet = [YTQueueSheet sharedSheet];
+        if (keep && sheet.staysOpenWhilePlaying) {
+            if (block) block();
+        } else {
+            [sheet hideAnimated:YES completion:block];
+        }
+        return;
+    }
+    [self dismissViewControllerAnimated:YES completion:block];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self reloadNow];
 }
 
 - (NSArray<NSDictionary *> *)items {
-    return [YTQueueManager sharedManager].items;
+    if (!_items) _items = [YTQueueManager sharedManager].items;
+    return _items;
+}
+
+- (void)reloadNow {
+    _items = [YTQueueManager sharedManager].items;
+    [self refreshHeader];
+    [self.tableView reloadData];
 }
 
 - (void)queueDidChange:(NSNotification *)notification {
@@ -291,15 +324,18 @@ static UIImage *YTQueueVerticalEllipsis(void) {
         _reloadPending = YES;
         return;
     }
-    [self refreshHeader];
-    [self.tableView reloadData];
+    // Nothing to redraw while the queue is closed; it reloads when it opens.
+    if (!self.view.window) {
+        _items = nil;
+        return;
+    }
+    [self reloadNow];
 }
 
 - (void)reloadIfPending {
     if (!_reloadPending) return;
     _reloadPending = NO;
-    [self refreshHeader];
-    [self.tableView reloadData];
+    [self reloadNow];
 }
 
 #pragma mark Header
@@ -370,7 +406,7 @@ static UIImage *YTQueueVerticalEllipsis(void) {
 - (void)didTapPlay {
     YTQueueManager *manager = [YTQueueManager sharedManager];
     if (manager.count == 0) return;
-    [self dismissViewControllerAnimated:YES completion:^{
+    [self leaveKeepingPanel:YES then:^{
         [manager playNext];
     }];
 }
@@ -387,11 +423,11 @@ static UIImage *YTQueueVerticalEllipsis(void) {
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == YTQueueSectionItems) return MAX(self.items.count, (NSUInteger)1);
-    return 1;
+    return 2; // Settings, then Clear queue
 }
 
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (indexPath.section == YTQueueSectionSettings) return 76;
+    if (indexPath.section == YTQueueSectionSettings) return indexPath.row == 0 ? 76 : 64;
     return self.items.count == 0 ? 156 : kVideoRowHeight;
 }
 
@@ -420,6 +456,22 @@ static UIImage *YTQueueVerticalEllipsis(void) {
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     YTQueueManager *manager = [YTQueueManager sharedManager];
+
+    if (indexPath.section == YTQueueSectionSettings && indexPath.row == 1) {
+        YTQueueCardCell *cell = [tableView dequeueReusableCellWithIdentifier:@"YTQueueClearRow"];
+        if (!cell) cell = [[YTQueueCardCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"YTQueueClearRow"];
+        cell.hidesChevron = YES;
+        BOOL empty = self.items.count == 0;
+        UIColor *color = empty ? [UIColor tertiaryLabelColor] : [UIColor systemRedColor];
+        UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:19 weight:UIImageSymbolWeightMedium];
+        cell.iconView.image = [UIImage systemImageNamed:@"trash" withConfiguration:config];
+        cell.iconView.tintColor = color;
+        cell.titleLabel.text = @"Clear queue";
+        cell.titleLabel.textColor = color;
+        cell.subtitleLabel.text = nil;
+        cell.accessibilityTraits = empty ? UIAccessibilityTraitButton | UIAccessibilityTraitNotEnabled : UIAccessibilityTraitButton;
+        return cell;
+    }
 
     if (indexPath.section == YTQueueSectionSettings) {
         YTQueueCardCell *cell = [tableView dequeueReusableCellWithIdentifier:@"YTQueueSettingsRow"];
@@ -488,7 +540,7 @@ static UIImage *YTQueueVerticalEllipsis(void) {
 #pragma mark Actions
 
 - (BOOL)tableView:(UITableView *)tableView shouldHighlightRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (indexPath.section == YTQueueSectionSettings) return YES;
+    if (indexPath.section == YTQueueSectionSettings) return indexPath.row == 0 || self.items.count > 0;
     return self.items.count > 0;
 }
 
@@ -496,7 +548,8 @@ static UIImage *YTQueueVerticalEllipsis(void) {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
 
     if (indexPath.section == YTQueueSectionSettings) {
-        [self.navigationController pushViewController:[[YTQueueSettingsViewController alloc] init] animated:YES];
+        if (indexPath.row == 0) [self.navigationController pushViewController:[[YTQueueSettingsViewController alloc] init] animated:YES];
+        else [self confirmClear];
         return;
     }
 
@@ -506,9 +559,20 @@ static UIImage *YTQueueVerticalEllipsis(void) {
 
 - (void)playIndex:(NSUInteger)index {
     YTQueueManager *manager = [YTQueueManager sharedManager];
-    [self dismissViewControllerAnimated:YES completion:^{
+    [self leaveKeepingPanel:YES then:^{
         [manager playItemAtIndex:index];
     }];
+}
+
+- (void)confirmClear {
+    YTQueueManager *manager = [YTQueueManager sharedManager];
+    if (manager.count == 0) return;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Clear the queue?" message:@"All videos in the queue will be removed." preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Clear" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        [manager clear];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)didTapMore:(UIButton *)sender {
@@ -624,7 +688,6 @@ typedef NS_ENUM(NSInteger, YTQueueSettingsSection) {
     YTQueueSettingsSectionPlayback = 0,
     YTQueueSettingsSectionAdding,
     YTQueueSettingsSectionShowing,
-    YTQueueSettingsSectionClear,
     YTQueueSettingsSectionCount
 };
 
@@ -646,16 +709,6 @@ typedef NS_ENUM(NSInteger, YTQueueSettingToggle) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"Settings";
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(queueDidChange:) name:YTQueueDidChangeNotification object:nil];
-}
-
-- (void)dealloc {
-    [[NSNotificationCenter defaultCenter] removeObserver:self];
-}
-
-- (void)queueDidChange:(NSNotification *)notification {
-    // Only the Clear row depends on the queue; reloading it keeps the switches from flickering.
-    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:YTQueueSettingsSectionClear] withRowAnimation:UITableViewRowAnimationNone];
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
@@ -667,7 +720,6 @@ typedef NS_ENUM(NSInteger, YTQueueSettingToggle) {
         case YTQueueSettingsSectionPlayback: return 1;
         case YTQueueSettingsSectionAdding: return 3;
         case YTQueueSettingsSectionShowing: return 4;
-        case YTQueueSettingsSectionClear: return 1;
         default: return 0;
     }
 }
@@ -729,22 +781,13 @@ typedef NS_ENUM(NSInteger, YTQueueSettingToggle) {
             return cell;
         }
 
-        case YTQueueSettingsSectionShowing:
+        default:
             switch (indexPath.row) {
                 case 0: return [self toggleCellWithTitle:@"Queue under the video" symbol:@"rectangle.bottomhalf.inset.fill" tag:YTQueueSettingToggleWatchPanel on:manager.showWatchPanelEnabled];
                 case 1: return [self toggleCellWithTitle:@"Queue button on the player" symbol:@"list.bullet" tag:YTQueueSettingTogglePlayerButton on:manager.showPlayerButtonEnabled];
                 case 2: return [self toggleCellWithTitle:@"Queue bar at the bottom" symbol:@"rectangle.bottomthird.inset.fill" tag:YTQueueSettingToggleQueueBar on:manager.showQueueBarEnabled];
                 default: return [self toggleCellWithTitle:@"Shake to open the queue" symbol:@"iphone.radiowaves.left.and.right" tag:YTQueueSettingToggleShake on:manager.shakeToOpenEnabled];
             }
-
-        default: {
-            UITableViewCell *cell = [self cellWithTitle:@"Clear queue" symbol:nil];
-            cell.textLabel.textAlignment = NSTextAlignmentCenter;
-            BOOL empty = manager.count == 0;
-            cell.textLabel.textColor = empty ? [UIColor tertiaryLabelColor] : [UIColor systemRedColor];
-            cell.selectionStyle = empty ? UITableViewCellSelectionStyleNone : UITableViewCellSelectionStyleDefault;
-            return cell;
-        }
     }
 }
 
@@ -783,14 +826,6 @@ typedef NS_ENUM(NSInteger, YTQueueSettingToggle) {
         } else {
             [self showMessage:@"Added to the queue."];
         }
-    } else if (indexPath.section == YTQueueSettingsSectionClear) {
-        if (manager.count == 0) return;
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Clear the queue?" message:nil preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-        [alert addAction:[UIAlertAction actionWithTitle:@"Clear" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
-            [manager clear];
-        }]];
-        [self presentViewController:alert animated:YES completion:nil];
     }
 }
 

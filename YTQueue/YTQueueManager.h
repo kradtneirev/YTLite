@@ -67,8 +67,15 @@ extern NSString *const YTQueueItemAuthorKey;  // NSString, the channel name, may
 // Shows a short YouTube toast (falls back to nothing if YouTube's toast class is missing).
 - (void)showToast:(NSString *)message;
 
-// Presents the queue screen over whatever is on screen.
+// Opens the queue. The tweak sets sheetPresenter to slide the queue panel up under the video;
+// when it returns NO, the queue opens as a sheet over whatever is on screen.
+@property (nonatomic, copy, nullable) BOOL (^sheetPresenter)(void);
 - (void)presentQueue;
+// Loads the thumbnails of the first queued videos ahead of time.
+- (void)prefetchThumbnails;
+
+// The view controller on top, to present from.
++ (nullable UIViewController *)topViewController;
 
 // Extracts an 11-character video id from a YouTube link (youtu.be, watch?v=, shorts, live, embed).
 + (nullable NSString *)videoIdFromString:(nullable NSString *)string;

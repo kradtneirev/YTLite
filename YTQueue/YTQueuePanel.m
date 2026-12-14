@@ -188,7 +188,7 @@ static NSUInteger const kMaxRows = 5;
     NSString *nextTitle = items.firstObject[YTQueueItemTitleKey];
     _subtitleLabel.text = nextTitle.length > 0 ? [NSString stringWithFormat:@"Next: %@", nextTitle] : (count > 0 ? @"Next: loading title…" : @"");
 
-    _visibleRows = MIN(count, kMaxRows);
+    _visibleRows = _expanded ? MIN(count, kMaxRows) : 0;
     while (_rows.count < _visibleRows) {
         YTQueuePanelRow *row = [[YTQueuePanelRow alloc] init];
         [row addTarget:self action:@selector(didTapRow:) forControlEvents:UIControlEventTouchUpInside];
@@ -220,15 +220,15 @@ static NSUInteger const kMaxRows = 5;
     NSString *manageTitle = count > kMaxRows ? [NSString stringWithFormat:@"See all %lu videos", (unsigned long)count] : @"Edit queue";
     [_manageButton setTitle:manageTitle forState:UIControlStateNormal];
 
-    _chevron.image = [UIImage systemImageNamed:(_expanded ? @"chevron.up" : @"chevron.down")
+    _chevron.image = [UIImage systemImageNamed:@"chevron.up"
                              withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightSemibold]];
     [self setNeedsLayout];
     if ([self preferredHeight] != oldHeight && self.heightDidChange) self.heightDidChange();
 }
 
 - (void)toggleExpanded {
-    _expanded = !_expanded;
-    [self reloadFromQueue];
+    // The queue opens as its own panel that slides up under the video, like YouTube's.
+    [[YTQueueManager sharedManager] presentQueue];
 }
 
 - (void)didTapNext {
