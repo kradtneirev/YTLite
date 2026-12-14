@@ -42,7 +42,7 @@ extern NSString *const YTQueueItemAuthorKey;  // NSString, the channel name, may
 - (void)fetchDetailsIfNeededForVideoId:(NSString *)videoId;
 // Video thumbnails from YouTube's image server, kept in memory. The completion runs on the main thread.
 - (nullable UIImage *)cachedThumbnailForVideoId:(NSString *)videoId;
-- (void)loadThumbnailForVideoId:(NSString *)videoId completion:(void (^)(UIImage * _Nullable image))completion;
+- (void)loadThumbnailForVideoId:(NSString *)videoId completion:(nullable void (^)(UIImage * _Nullable image))completion;
 - (nullable NSDictionary *)popNextItem;
 - (BOOL)containsVideoId:(NSString *)videoId;
 
