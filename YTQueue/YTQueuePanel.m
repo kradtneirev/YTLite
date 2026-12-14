@@ -11,6 +11,8 @@ static NSUInteger const kMaxRows = 5;
 @interface YTQueuePanelRow : UIControl
 @property (nonatomic, assign) NSUInteger index;
 @property (nonatomic, strong) UILabel *numberLabel;
+@property (nonatomic, copy) NSString *videoId;
+@property (nonatomic, strong) UIImageView *thumbView;
 @property (nonatomic, strong) UILabel *titleLabel;
 @property (nonatomic, strong) UIButton *removeButton;
 @end
@@ -24,6 +26,14 @@ static NSUInteger const kMaxRows = 5;
         _numberLabel.textColor = [UIColor secondaryLabelColor];
         _numberLabel.textAlignment = NSTextAlignmentCenter;
         [self addSubview:_numberLabel];
+
+        _thumbView = [[UIImageView alloc] init];
+        _thumbView.contentMode = UIViewContentModeScaleAspectFill;
+        _thumbView.clipsToBounds = YES;
+        _thumbView.layer.cornerRadius = 4.0;
+        _thumbView.backgroundColor = [UIColor tertiarySystemFillColor];
+        _thumbView.userInteractionEnabled = NO;
+        [self addSubview:_thumbView];
 
         _titleLabel = [[UILabel alloc] init];
         _titleLabel.font = [UIFont systemFontOfSize:14];
@@ -46,9 +56,10 @@ static NSUInteger const kMaxRows = 5;
     [super layoutSubviews];
     CGFloat width = CGRectGetWidth(self.bounds);
     CGFloat height = CGRectGetHeight(self.bounds);
-    _numberLabel.frame = CGRectMake(8, 0, 36, height);
+    _numberLabel.frame = CGRectMake(4, 0, 28, height);
+    _thumbView.frame = CGRectMake(CGRectGetMaxX(_numberLabel.frame), (height - 36) / 2.0, 64, 36);
     _removeButton.frame = CGRectMake(width - 44, (height - 44) / 2.0, 44, 44);
-    CGFloat textX = CGRectGetMaxX(_numberLabel.frame) + 4;
+    CGFloat textX = CGRectGetMaxX(_thumbView.frame) + 10;
     _titleLabel.frame = CGRectMake(textX, 2, MAX(0, CGRectGetMinX(_removeButton.frame) - textX), height - 4);
 }
 
@@ -192,6 +203,19 @@ static NSUInteger const kMaxRows = 5;
         row.numberLabel.text = [NSString stringWithFormat:@"%lu", (unsigned long)(i + 1)];
         NSString *title = items[i][YTQueueItemTitleKey];
         row.titleLabel.text = title.length > 0 ? title : items[i][YTQueueItemVideoIdKey];
+
+        NSString *videoId = items[i][YTQueueItemVideoIdKey];
+        if (![row.videoId isEqualToString:videoId]) {
+            row.videoId = videoId;
+            YTQueueManager *manager = [YTQueueManager sharedManager];
+            row.thumbView.image = [manager cachedThumbnailForVideoId:videoId];
+            if (!row.thumbView.image) {
+                __weak YTQueuePanelRow *weakRow = row;
+                [manager loadThumbnailForVideoId:videoId completion:^(UIImage *image) {
+                    if (image && [weakRow.videoId isEqualToString:videoId]) weakRow.thumbView.image = image;
+                }];
+            }
+        }
     }
     NSString *manageTitle = count > kMaxRows ? [NSString stringWithFormat:@"See all %lu videos", (unsigned long)count] : @"Edit queue";
     [_manageButton setTitle:manageTitle forState:UIControlStateNormal];

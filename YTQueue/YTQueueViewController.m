@@ -1,36 +1,250 @@
 #import "YTQueueViewController.h"
 #import "YTQueueManager.h"
 
+static CGFloat const kVideoRowHeight = 88.0;
+static CGFloat const kThumbWidth = 128.0;
+static CGFloat const kThumbHeight = 72.0;
+
 typedef NS_ENUM(NSInteger, YTQueueSection) {
     YTQueueSectionItems = 0,
-    YTQueueSectionAdd,
     YTQueueSectionSettings,
-    YTQueueSectionClear,
     YTQueueSectionCount
 };
 
-typedef NS_ENUM(NSInteger, YTQueueAddRow) {
-    YTQueueAddRowCurrent = 0,
-    YTQueueAddRowClipboard,
-    YTQueueAddRowCount
-};
+// A vertical ⋯ like YouTube's, drawn from the horizontal symbol (iOS 13 has no vertical one).
+static UIImage *YTQueueVerticalEllipsis(void) {
+    UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightBold];
+    UIImage *dots = [UIImage systemImageNamed:@"ellipsis" withConfiguration:config];
+    if (!dots) return nil;
+    CGSize size = CGSizeMake(dots.size.height, dots.size.width);
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size];
+    UIImage *rotated = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        CGContextRef cg = context.CGContext;
+        CGContextTranslateCTM(cg, size.width / 2.0, size.height / 2.0);
+        CGContextRotateCTM(cg, M_PI_2);
+        [dots drawInRect:CGRectMake(-dots.size.width / 2.0, -dots.size.height / 2.0, dots.size.width, dots.size.height)];
+    }];
+    return [rotated imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
 
-typedef NS_ENUM(NSInteger, YTQueueSettingRow) {
-    YTQueueSettingRowAutoPlay = 0,
-    YTQueueSettingRowCopiedLinks,
-    YTQueueSettingRowShake,
-    YTQueueSettingRowQueueBar,
-    YTQueueSettingRowWatchPanel,
-    YTQueueSettingRowPlayerButton,
-    YTQueueSettingRowCount
-};
+#pragma mark - Video row
 
-static NSString *const kCellId = @"YTQueueCell";
+@interface YTQueueVideoCell : UITableViewCell
+@property (nonatomic, copy) NSString *videoId;
+@property (nonatomic, strong) UILabel *indexLabel;
+@property (nonatomic, strong) UIImageView *thumbView;
+@property (nonatomic, strong) UILabel *badgeLabel;
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UILabel *channelLabel;
+@property (nonatomic, strong) UIButton *moreButton;
+@end
 
-@implementation YTQueueViewController
+@implementation YTQueueVideoCell
+
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
+    if ((self = [super initWithStyle:style reuseIdentifier:reuseIdentifier])) {
+        self.backgroundColor = [UIColor clearColor];
+        UIView *selected = [[UIView alloc] init];
+        selected.backgroundColor = [UIColor tertiarySystemFillColor];
+        self.selectedBackgroundView = selected;
+
+        _indexLabel = [[UILabel alloc] init];
+        _indexLabel.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightMedium];
+        _indexLabel.textColor = [UIColor secondaryLabelColor];
+        _indexLabel.textAlignment = NSTextAlignmentCenter;
+        [self.contentView addSubview:_indexLabel];
+
+        _thumbView = [[UIImageView alloc] init];
+        _thumbView.contentMode = UIViewContentModeScaleAspectFill;
+        _thumbView.clipsToBounds = YES;
+        _thumbView.layer.cornerRadius = 8.0;
+        _thumbView.backgroundColor = [UIColor tertiarySystemFillColor];
+        [self.contentView addSubview:_thumbView];
+
+        _badgeLabel = [[UILabel alloc] init];
+        _badgeLabel.text = @"UP NEXT";
+        _badgeLabel.font = [UIFont systemFontOfSize:10 weight:UIFontWeightBold];
+        _badgeLabel.textColor = [UIColor whiteColor];
+        _badgeLabel.textAlignment = NSTextAlignmentCenter;
+        _badgeLabel.backgroundColor = [UIColor colorWithWhite:0 alpha:0.78];
+        _badgeLabel.layer.cornerRadius = 4.0;
+        _badgeLabel.layer.masksToBounds = YES;
+        [_thumbView addSubview:_badgeLabel];
+
+        _titleLabel = [[UILabel alloc] init];
+        _titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+        _titleLabel.textColor = [UIColor labelColor];
+        _titleLabel.numberOfLines = 2;
+        _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        [self.contentView addSubview:_titleLabel];
+
+        _channelLabel = [[UILabel alloc] init];
+        _channelLabel.font = [UIFont systemFontOfSize:13];
+        _channelLabel.textColor = [UIColor secondaryLabelColor];
+        _channelLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        [self.contentView addSubview:_channelLabel];
+
+        _moreButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        [_moreButton setImage:YTQueueVerticalEllipsis() forState:UIControlStateNormal];
+        _moreButton.tintColor = [UIColor labelColor];
+        _moreButton.accessibilityLabel = @"More options";
+        [self.contentView addSubview:_moreButton];
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect bounds = self.contentView.bounds;
+    CGFloat height = CGRectGetHeight(bounds);
+    CGFloat width = CGRectGetWidth(bounds);
+
+    _indexLabel.frame = CGRectMake(2, 0, 26, height);
+    _thumbView.frame = CGRectMake(30, (height - kThumbHeight) / 2.0, kThumbWidth, kThumbHeight);
+
+    CGSize badge = [_badgeLabel sizeThatFits:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)];
+    _badgeLabel.frame = CGRectMake(kThumbWidth - badge.width - 12 - 4, kThumbHeight - 18 - 4, badge.width + 12, 18);
+
+    BOOL showMore = !self.editing;
+    _moreButton.hidden = !showMore;
+    _moreButton.frame = CGRectMake(width - 40, (height - 44) / 2.0, 36, 44);
+
+    CGFloat textX = CGRectGetMaxX(_thumbView.frame) + 12;
+    CGFloat textRight = showMore ? CGRectGetMinX(_moreButton.frame) : width - 12;
+    CGFloat textWidth = MAX(0, textRight - textX);
+
+    CGSize titleSize = [_titleLabel sizeThatFits:CGSizeMake(textWidth, CGFLOAT_MAX)];
+    CGFloat titleHeight = MIN(titleSize.height, ceil(_titleLabel.font.lineHeight * 2));
+    CGFloat channelHeight = _channelLabel.text.length > 0 ? ceil(_channelLabel.font.lineHeight) : 0;
+    CGFloat gap = channelHeight > 0 ? 4 : 0;
+    CGFloat top = CGRectGetMinY(_thumbView.frame) + 2;
+    CGFloat blockHeight = titleHeight + gap + channelHeight;
+    if (blockHeight < kThumbHeight - 4) top = (height - blockHeight) / 2.0 - 6;
+    top = MAX(top, CGRectGetMinY(_thumbView.frame));
+
+    _titleLabel.frame = CGRectMake(textX, top, textWidth, titleHeight);
+    _channelLabel.frame = CGRectMake(textX, CGRectGetMaxY(_titleLabel.frame) + gap, textWidth, channelHeight);
+}
+
+- (void)setEditing:(BOOL)editing animated:(BOOL)animated {
+    [super setEditing:editing animated:animated];
+    [self setNeedsLayout];
+}
+
+- (void)prepareForReuse {
+    [super prepareForReuse];
+    self.videoId = nil;
+    self.thumbView.image = nil;
+}
+
+@end
+
+#pragma mark - Settings row and empty state
+
+@interface YTQueueCardCell : UITableViewCell
+@property (nonatomic, strong) UIView *card;
+@property (nonatomic, strong) UIImageView *iconView;
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UILabel *subtitleLabel;
+@property (nonatomic, strong) UIImageView *chevronView;
+@property (nonatomic, assign) BOOL centered;
+@end
+
+@implementation YTQueueCardCell
+
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
+    if ((self = [super initWithStyle:style reuseIdentifier:reuseIdentifier])) {
+        self.backgroundColor = [UIColor clearColor];
+        self.selectionStyle = UITableViewCellSelectionStyleNone;
+
+        _card = [[UIView alloc] init];
+        _card.backgroundColor = [UIColor secondarySystemBackgroundColor];
+        _card.layer.cornerRadius = 12.0;
+        [self.contentView addSubview:_card];
+
+        _iconView = [[UIImageView alloc] init];
+        _iconView.contentMode = UIViewContentModeCenter;
+        _iconView.tintColor = [UIColor labelColor];
+        [_card addSubview:_iconView];
+
+        _titleLabel = [[UILabel alloc] init];
+        _titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+        _titleLabel.textColor = [UIColor labelColor];
+        _titleLabel.numberOfLines = 0;
+        [_card addSubview:_titleLabel];
+
+        _subtitleLabel = [[UILabel alloc] init];
+        _subtitleLabel.font = [UIFont systemFontOfSize:13];
+        _subtitleLabel.textColor = [UIColor secondaryLabelColor];
+        _subtitleLabel.numberOfLines = 0;
+        [_card addSubview:_subtitleLabel];
+
+        UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightSemibold];
+        _chevronView = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right" withConfiguration:config]];
+        _chevronView.tintColor = [UIColor tertiaryLabelColor];
+        _chevronView.contentMode = UIViewContentModeCenter;
+        [_card addSubview:_chevronView];
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect bounds = self.contentView.bounds;
+    _card.frame = CGRectInset(bounds, 12, 6);
+    CGFloat width = CGRectGetWidth(_card.bounds);
+    CGFloat height = CGRectGetHeight(_card.bounds);
+
+    if (_centered) {
+        _chevronView.hidden = YES;
+        _iconView.frame = CGRectMake(0, 18, width, 40);
+        CGFloat textWidth = width - 32;
+        _titleLabel.textAlignment = NSTextAlignmentCenter;
+        _subtitleLabel.textAlignment = NSTextAlignmentCenter;
+        CGSize t = [_titleLabel sizeThatFits:CGSizeMake(textWidth, CGFLOAT_MAX)];
+        _titleLabel.frame = CGRectMake(16, CGRectGetMaxY(_iconView.frame) + 8, textWidth, t.height);
+        CGSize s = [_subtitleLabel sizeThatFits:CGSizeMake(textWidth, CGFLOAT_MAX)];
+        _subtitleLabel.frame = CGRectMake(16, CGRectGetMaxY(_titleLabel.frame) + 4, textWidth, s.height);
+        return;
+    }
+
+    _chevronView.hidden = NO;
+    _titleLabel.textAlignment = NSTextAlignmentNatural;
+    _subtitleLabel.textAlignment = NSTextAlignmentNatural;
+    _iconView.frame = CGRectMake(12, (height - 36) / 2.0, 36, 36);
+    _chevronView.frame = CGRectMake(width - 32, 0, 20, height);
+    CGFloat textX = CGRectGetMaxX(_iconView.frame) + 10;
+    CGFloat textWidth = MAX(0, CGRectGetMinX(_chevronView.frame) - 8 - textX);
+    CGFloat titleHeight = ceil(_titleLabel.font.lineHeight);
+    CGFloat subtitleHeight = _subtitleLabel.text.length > 0 ? ceil(_subtitleLabel.font.lineHeight) : 0;
+    CGFloat top = (height - titleHeight - subtitleHeight - (subtitleHeight > 0 ? 2 : 0)) / 2.0;
+    _titleLabel.frame = CGRectMake(textX, top, textWidth, titleHeight);
+    _subtitleLabel.frame = CGRectMake(textX, CGRectGetMaxY(_titleLabel.frame) + 2, textWidth, subtitleHeight);
+}
+
+- (void)setHighlighted:(BOOL)highlighted animated:(BOOL)animated {
+    [super setHighlighted:highlighted animated:animated];
+    if (_centered) return;
+    _card.backgroundColor = highlighted ? [UIColor tertiarySystemFillColor] : [UIColor secondarySystemBackgroundColor];
+}
+
+@end
+
+#pragma mark - Queue screen
+
+@interface YTQueueViewController () <UITableViewDragDelegate, UITableViewDropDelegate>
+@end
+
+@implementation YTQueueViewController {
+    UIView *_header;
+    UILabel *_countLabel;
+    UIButton *_playButton;
+    UIButton *_shuffleButton;
+    BOOL _reloadPending;
+}
 
 - (instancetype)init {
-    return [super initWithStyle:UITableViewStyleInsetGrouped];
+    return [super initWithStyle:UITableViewStylePlain];
 }
 
 - (void)viewDidLoad {
@@ -39,6 +253,22 @@ static NSString *const kCellId = @"YTQueueCell";
     self.title = @"Queue";
     self.navigationItem.leftBarButtonItem = self.editButtonItem;
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(close)];
+    self.navigationItem.backBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Queue" style:UIBarButtonItemStylePlain target:nil action:nil];
+
+    UITableView *table = self.tableView;
+    table.backgroundColor = [UIColor systemBackgroundColor];
+    table.separatorStyle = UITableViewCellSeparatorStyleNone;
+    table.rowHeight = kVideoRowHeight;
+    table.allowsSelectionDuringEditing = NO;
+    table.dragDelegate = self;
+    table.dropDelegate = self;
+    table.dragInteractionEnabled = YES;
+    if ([table respondsToSelector:NSSelectorFromString(@"setSectionHeaderTopPadding:")]) {
+        [table setValue:@0 forKey:@"sectionHeaderTopPadding"];
+    }
+
+    [self buildHeader];
+    [self refreshHeader];
 
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(queueDidChange:) name:YTQueueDidChangeNotification object:nil];
 }
@@ -51,210 +281,267 @@ static NSString *const kCellId = @"YTQueueCell";
     [self dismissViewControllerAnimated:YES completion:nil];
 }
 
-- (void)queueDidChange:(NSNotification *)notification {
-    [self.tableView reloadData];
-}
-
 - (NSArray<NSDictionary *> *)items {
     return [YTQueueManager sharedManager].items;
 }
 
-#pragma mark - Table data
+- (void)queueDidChange:(NSNotification *)notification {
+    // Reloading in the middle of a drag would drop the row the finger is holding.
+    if (self.tableView.hasActiveDrag || self.tableView.hasActiveDrop) {
+        _reloadPending = YES;
+        return;
+    }
+    [self refreshHeader];
+    [self.tableView reloadData];
+}
+
+- (void)reloadIfPending {
+    if (!_reloadPending) return;
+    _reloadPending = NO;
+    [self refreshHeader];
+    [self.tableView reloadData];
+}
+
+#pragma mark Header
+
+- (UIButton *)pillButtonWithTitle:(NSString *)title symbol:(NSString *)symbol primary:(BOOL)primary action:(SEL)action {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightBold];
+    [button setImage:[UIImage systemImageNamed:symbol withConfiguration:config] forState:UIControlStateNormal];
+    [button setTitle:[@" " stringByAppendingString:title] forState:UIControlStateNormal];
+    button.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+    button.layer.cornerRadius = 18.0;
+    button.layer.masksToBounds = YES;
+    if (primary) {
+        button.backgroundColor = [UIColor labelColor];
+        button.tintColor = [UIColor systemBackgroundColor];
+    } else {
+        button.backgroundColor = [UIColor tertiarySystemFillColor];
+        button.tintColor = [UIColor labelColor];
+    }
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return button;
+}
+
+- (void)buildHeader {
+    _header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, CGRectGetWidth(self.view.bounds), 96)];
+    _header.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+
+    _countLabel = [[UILabel alloc] init];
+    _countLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    _countLabel.textColor = [UIColor secondaryLabelColor];
+    _countLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    _countLabel.frame = CGRectMake(16, 4, CGRectGetWidth(_header.bounds) - 32, 20);
+    [_header addSubview:_countLabel];
+
+    _playButton = [self pillButtonWithTitle:@"Play" symbol:@"play.fill" primary:YES action:@selector(didTapPlay)];
+    _playButton.frame = CGRectMake(16, 34, 104, 36);
+    [_header addSubview:_playButton];
+
+    _shuffleButton = [self pillButtonWithTitle:@"Shuffle" symbol:@"shuffle" primary:NO action:@selector(didTapShuffle)];
+    _shuffleButton.frame = CGRectMake(128, 34, 116, 36);
+    [_header addSubview:_shuffleButton];
+
+    self.tableView.tableHeaderView = _header;
+}
+
+- (void)refreshHeader {
+    NSUInteger count = self.items.count;
+    if (count == 0) {
+        _countLabel.text = @"No videos";
+    } else {
+        _countLabel.text = count == 1 ? @"1 video · Hold a video to move it" : [NSString stringWithFormat:@"%lu videos · Hold a video to move it", (unsigned long)count];
+    }
+    BOOL hasItems = count > 0;
+    _playButton.hidden = !hasItems;
+    _shuffleButton.hidden = count < 2;
+
+    CGFloat height = hasItems ? 82 : 32;
+    if (CGRectGetHeight(_header.frame) != height) {
+        CGRect frame = _header.frame;
+        frame.size.height = height;
+        _header.frame = frame;
+        self.tableView.tableHeaderView = _header;
+    }
+    self.editButtonItem.enabled = hasItems;
+    if (!hasItems && self.editing) [self setEditing:NO animated:YES];
+}
+
+- (void)didTapPlay {
+    YTQueueManager *manager = [YTQueueManager sharedManager];
+    if (manager.count == 0) return;
+    [self dismissViewControllerAnimated:YES completion:^{
+        [manager playNext];
+    }];
+}
+
+- (void)didTapShuffle {
+    [[YTQueueManager sharedManager] shuffle];
+}
+
+#pragma mark Table data
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
     return YTQueueSectionCount;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    switch (section) {
-        case YTQueueSectionItems: return MAX(self.items.count, (NSUInteger)1);
-        case YTQueueSectionAdd: return YTQueueAddRowCount;
-        case YTQueueSectionSettings: return YTQueueSettingRowCount;
-        case YTQueueSectionClear: return 1;
-        default: return 0;
-    }
+    if (section == YTQueueSectionItems) return MAX(self.items.count, (NSUInteger)1);
+    return 1;
 }
 
-- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    switch (section) {
-        case YTQueueSectionItems: return self.items.count > 0 ? [NSString stringWithFormat:@"Up next (%lu)", (unsigned long)self.items.count] : @"Up next";
-        case YTQueueSectionAdd: return @"Add to queue";
-        case YTQueueSectionSettings: return @"Settings";
-        default: return nil;
-    }
+- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section == YTQueueSectionSettings) return 76;
+    return self.items.count == 0 ? 156 : kVideoRowHeight;
 }
 
-- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    switch (section) {
-        case YTQueueSectionItems: return self.items.count > 0 ? @"Tap a video to play it now. Tap Edit to reorder, or swipe left to remove." : nil;
-        case YTQueueSectionAdd: return @"On any video, tap ⋯ or press and hold it, then tap Add to YTQueue. Copying a video's link also adds it.";
-        case YTQueueSectionSettings: return @"When a video ends, the first video in the queue plays next instead of YouTube's autoplay pick.";
-        default: return nil;
-    }
+- (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
+    return section == YTQueueSectionSettings ? 12 : CGFLOAT_MIN;
+}
+
+- (UIView *)tableView:(UITableView *)tableView viewForHeaderInSection:(NSInteger)section {
+    if (section != YTQueueSectionSettings) return nil;
+    UIView *view = [[UIView alloc] init];
+    view.backgroundColor = [UIColor systemBackgroundColor];
+    UIView *line = [[UIView alloc] initWithFrame:CGRectMake(16, 5, CGRectGetWidth(tableView.bounds) - 32, 1.0 / UIScreen.mainScreen.scale)];
+    line.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    line.backgroundColor = [UIColor separatorColor];
+    [view addSubview:line];
+    return view;
+}
+
+- (CGFloat)tableView:(UITableView *)tableView heightForFooterInSection:(NSInteger)section {
+    return section == YTQueueSectionSettings ? 24 : CGFLOAT_MIN;
+}
+
+- (UIView *)tableView:(UITableView *)tableView viewForFooterInSection:(NSInteger)section {
+    return [[UIView alloc] init];
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:kCellId];
-    if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:kCellId];
-
-    cell.accessoryView = nil;
-    cell.accessoryType = UITableViewCellAccessoryNone;
-    cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-    cell.textLabel.textColor = [UIColor labelColor];
-    cell.textLabel.textAlignment = NSTextAlignmentNatural;
-    cell.textLabel.numberOfLines = 2;
-    cell.detailTextLabel.text = nil;
-    cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
-    cell.imageView.image = nil;
-
     YTQueueManager *manager = [YTQueueManager sharedManager];
 
-    switch (indexPath.section) {
-        case YTQueueSectionItems: {
-            NSArray *items = self.items;
-            if (items.count == 0) {
-                cell.textLabel.text = @"The queue is empty";
-                cell.textLabel.textColor = [UIColor secondaryLabelColor];
-                cell.selectionStyle = UITableViewCellSelectionStyleNone;
-            } else {
-                NSDictionary *item = items[indexPath.row];
-                NSString *title = item[YTQueueItemTitleKey];
-                cell.textLabel.text = [NSString stringWithFormat:@"%ld. %@", (long)indexPath.row + 1, title.length > 0 ? title : @"Loading title…"];
-                cell.detailTextLabel.text = item[YTQueueItemVideoIdKey];
-            }
-            break;
-        }
-
-        case YTQueueSectionAdd: {
-            cell.textLabel.textColor = self.view.tintColor;
-            if (indexPath.row == YTQueueAddRowCurrent) {
-                cell.textLabel.text = @"Add the video that's playing";
-                cell.imageView.image = [UIImage systemImageNamed:@"play.rectangle"];
-            } else {
-                cell.textLabel.text = @"Add a copied link";
-                cell.imageView.image = [UIImage systemImageNamed:@"doc.on.clipboard"];
-            }
-            break;
-        }
-
-        case YTQueueSectionSettings: {
-            UISwitch *toggle = [[UISwitch alloc] init];
-            toggle.tag = indexPath.row;
-            [toggle addTarget:self action:@selector(toggleChanged:) forControlEvents:UIControlEventValueChanged];
-            cell.accessoryView = toggle;
-            cell.selectionStyle = UITableViewCellSelectionStyleNone;
-
-            switch (indexPath.row) {
-                case YTQueueSettingRowAutoPlay:
-                    cell.textLabel.text = @"Play the queue when a video ends";
-                    toggle.on = manager.autoPlayEnabled;
-                    break;
-                case YTQueueSettingRowCopiedLinks:
-                    cell.textLabel.text = @"Copying a video link adds it";
-                    toggle.on = manager.addCopiedLinksEnabled;
-                    break;
-                case YTQueueSettingRowShake:
-                    cell.textLabel.text = @"Shake to open the queue";
-                    toggle.on = manager.shakeToOpenEnabled;
-                    break;
-                case YTQueueSettingRowQueueBar:
-                    cell.textLabel.text = @"Show the queue bar at the bottom";
-                    toggle.on = manager.showQueueBarEnabled;
-                    break;
-                case YTQueueSettingRowWatchPanel:
-                    cell.textLabel.text = @"Show the queue under the video";
-                    toggle.on = manager.showWatchPanelEnabled;
-                    break;
-                case YTQueueSettingRowPlayerButton:
-                    cell.textLabel.text = @"Queue button on the player";
-                    toggle.on = manager.showPlayerButtonEnabled;
-                    break;
-            }
-            break;
-        }
-
-        case YTQueueSectionClear: {
-            cell.textLabel.text = @"Clear queue";
-            cell.textLabel.textAlignment = NSTextAlignmentCenter;
-            BOOL empty = self.items.count == 0;
-            cell.textLabel.textColor = empty ? [UIColor tertiaryLabelColor] : [UIColor systemRedColor];
-            cell.selectionStyle = empty ? UITableViewCellSelectionStyleNone : UITableViewCellSelectionStyleDefault;
-            break;
-        }
+    if (indexPath.section == YTQueueSectionSettings) {
+        YTQueueCardCell *cell = [tableView dequeueReusableCellWithIdentifier:@"YTQueueSettingsRow"];
+        if (!cell) cell = [[YTQueueCardCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"YTQueueSettingsRow"];
+        UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightMedium];
+        cell.iconView.image = [UIImage systemImageNamed:@"gearshape" withConfiguration:config] ?: [UIImage systemImageNamed:@"gear" withConfiguration:config];
+        cell.titleLabel.text = @"Settings";
+        cell.subtitleLabel.text = @"Autoplay, buttons, adding videos";
+        cell.accessibilityTraits = UIAccessibilityTraitButton;
+        return cell;
     }
 
+    NSArray *items = self.items;
+    if (items.count == 0) {
+        YTQueueCardCell *cell = [tableView dequeueReusableCellWithIdentifier:@"YTQueueEmptyRow"];
+        if (!cell) cell = [[YTQueueCardCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"YTQueueEmptyRow"];
+        cell.centered = YES;
+        cell.card.backgroundColor = [UIColor clearColor];
+        UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:32 weight:UIImageSymbolWeightRegular];
+        cell.iconView.image = [UIImage systemImageNamed:@"list.bullet.rectangle" withConfiguration:config];
+        cell.iconView.tintColor = [UIColor secondaryLabelColor];
+        cell.titleLabel.text = @"Your queue is empty";
+        cell.subtitleLabel.text = @"Tap ⋯ on a video, or press and hold it, then tap Add to YTQueue.";
+        return cell;
+    }
+
+    YTQueueVideoCell *cell = [tableView dequeueReusableCellWithIdentifier:@"YTQueueVideoRow"];
+    if (!cell) {
+        cell = [[YTQueueVideoCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"YTQueueVideoRow"];
+        [cell.moreButton addTarget:self action:@selector(didTapMore:) forControlEvents:UIControlEventTouchUpInside];
+    }
+
+    NSDictionary *item = items[indexPath.row];
+    NSString *videoId = item[YTQueueItemVideoIdKey];
+    NSString *title = item[YTQueueItemTitleKey];
+    NSString *author = item[YTQueueItemAuthorKey];
+
+    cell.videoId = videoId;
+    cell.moreButton.tag = indexPath.row;
+    cell.indexLabel.text = [NSString stringWithFormat:@"%ld", (long)indexPath.row + 1];
+    cell.badgeLabel.hidden = indexPath.row != 0;
+    cell.titleLabel.text = title.length > 0 ? title : @"Loading title…";
+    cell.titleLabel.textColor = title.length > 0 ? [UIColor labelColor] : [UIColor secondaryLabelColor];
+    cell.channelLabel.text = author.length > 0 ? author : nil;
+    cell.accessibilityLabel = [NSString stringWithFormat:@"%ld. %@%@", (long)indexPath.row + 1, cell.titleLabel.text, author.length > 0 ? [@", " stringByAppendingString:author] : @""];
+    [cell setNeedsLayout];
+
+    if (title.length == 0 || author.length == 0) [manager fetchDetailsIfNeededForVideoId:videoId];
+
+    UIImage *thumb = [manager cachedThumbnailForVideoId:videoId];
+    cell.thumbView.image = thumb;
+    if (!thumb) {
+        __weak YTQueueVideoCell *weakCell = cell;
+        [manager loadThumbnailForVideoId:videoId completion:^(UIImage *image) {
+            YTQueueVideoCell *strongCell = weakCell;
+            if (image && [strongCell.videoId isEqualToString:videoId]) {
+                strongCell.thumbView.alpha = 0;
+                strongCell.thumbView.image = image;
+                [UIView animateWithDuration:0.2 animations:^{ strongCell.thumbView.alpha = 1; }];
+            }
+        }];
+    }
     return cell;
 }
 
-#pragma mark - Actions
+#pragma mark Actions
 
-- (void)toggleChanged:(UISwitch *)toggle {
-    YTQueueManager *manager = [YTQueueManager sharedManager];
-    switch (toggle.tag) {
-        case YTQueueSettingRowAutoPlay: manager.autoPlayEnabled = toggle.on; break;
-        case YTQueueSettingRowCopiedLinks: manager.addCopiedLinksEnabled = toggle.on; break;
-        case YTQueueSettingRowShake: manager.shakeToOpenEnabled = toggle.on; break;
-        case YTQueueSettingRowQueueBar: manager.showQueueBarEnabled = toggle.on; break;
-        case YTQueueSettingRowWatchPanel: manager.showWatchPanelEnabled = toggle.on; break;
-        case YTQueueSettingRowPlayerButton: manager.showPlayerButtonEnabled = toggle.on; break;
-    }
+- (BOOL)tableView:(UITableView *)tableView shouldHighlightRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section == YTQueueSectionSettings) return YES;
+    return self.items.count > 0;
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+
+    if (indexPath.section == YTQueueSectionSettings) {
+        [self.navigationController pushViewController:[[YTQueueSettingsViewController alloc] init] animated:YES];
+        return;
+    }
+
+    if (indexPath.row >= (NSInteger)self.items.count) return;
+    [self playIndex:indexPath.row];
+}
+
+- (void)playIndex:(NSUInteger)index {
+    YTQueueManager *manager = [YTQueueManager sharedManager];
+    [self dismissViewControllerAnimated:YES completion:^{
+        [manager playItemAtIndex:index];
+    }];
+}
+
+- (void)didTapMore:(UIButton *)sender {
+    NSUInteger index = sender.tag;
+    NSArray *items = self.items;
+    if (index >= items.count) return;
+    NSString *title = items[index][YTQueueItemTitleKey];
     YTQueueManager *manager = [YTQueueManager sharedManager];
 
-    switch (indexPath.section) {
-        case YTQueueSectionItems: {
-            NSArray *items = self.items;
-            if (indexPath.row >= (NSInteger)items.count) return;
-            NSUInteger index = indexPath.row;
-            [self dismissViewControllerAnimated:YES completion:^{
-                [manager playItemAtIndex:index];
-            }];
-            break;
-        }
-
-        case YTQueueSectionAdd: {
-            if (indexPath.row == YTQueueAddRowCurrent) {
-                NSDictionary *current = manager.currentVideoProvider ? manager.currentVideoProvider() : nil;
-                NSString *videoId = current[YTQueueItemVideoIdKey];
-                if (videoId.length == 0) {
-                    [self showMessage:@"No video is playing right now."];
-                } else if (![manager addVideoId:videoId title:current[YTQueueItemTitleKey]]) {
-                    [self showMessage:@"That video is already in the queue."];
-                }
-            } else {
-                NSString *videoId = [YTQueueManager videoIdFromString:[UIPasteboard generalPasteboard].string];
-                if (!videoId) {
-                    [self showMessage:@"The clipboard doesn't hold a YouTube video link."];
-                } else if (![manager addVideoId:videoId title:nil]) {
-                    [self showMessage:@"That video is already in the queue."];
-                }
-            }
-            break;
-        }
-
-        case YTQueueSectionClear: {
-            if (self.items.count == 0) return;
-            UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Clear the queue?" message:nil preferredStyle:UIAlertControllerStyleAlert];
-            [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-            [alert addAction:[UIAlertAction actionWithTitle:@"Clear" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
-                [manager clear];
-            }]];
-            [self presentViewController:alert animated:YES completion:nil];
-            break;
-        }
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:title.length > 0 ? title : nil message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Play now" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        [self playIndex:index];
+    }]];
+    if (index > 0) {
+        [sheet addAction:[UIAlertAction actionWithTitle:@"Move to top" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            [manager moveItemFromIndex:index toIndex:0];
+        }]];
     }
+    if (index + 1 < items.count) {
+        [sheet addAction:[UIAlertAction actionWithTitle:@"Move to bottom" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            [manager moveItemFromIndex:index toIndex:manager.count - 1];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Remove from queue" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        [manager removeItemAtIndex:index];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = sender;
+    sheet.popoverPresentationController.sourceRect = sender.bounds;
+    [self presentViewController:sheet animated:YES completion:nil];
 }
 
-- (void)showMessage:(NSString *)message {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:nil message:message preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:alert animated:YES completion:nil];
-}
-
-#pragma mark - Editing
+#pragma mark Editing
 
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
     return indexPath.section == YTQueueSectionItems && self.items.count > 0;
@@ -265,8 +552,9 @@ static NSString *const kCellId = @"YTQueueCell";
 }
 
 - (NSIndexPath *)tableView:(UITableView *)tableView targetIndexPathForMoveFromRowAtIndexPath:(NSIndexPath *)sourceIndexPath toProposedIndexPath:(NSIndexPath *)proposedDestinationIndexPath {
-    if (proposedDestinationIndexPath.section < YTQueueSectionItems) return [NSIndexPath indexPathForRow:0 inSection:YTQueueSectionItems];
-    if (proposedDestinationIndexPath.section > YTQueueSectionItems) return [NSIndexPath indexPathForRow:(NSInteger)self.items.count - 1 inSection:YTQueueSectionItems];
+    if (proposedDestinationIndexPath.section != YTQueueSectionItems) {
+        return [NSIndexPath indexPathForRow:(NSInteger)self.items.count - 1 inSection:YTQueueSectionItems];
+    }
     return proposedDestinationIndexPath;
 }
 
@@ -280,12 +568,236 @@ static NSString *const kCellId = @"YTQueueCell";
     }
 }
 
+- (NSString *)tableView:(UITableView *)tableView titleForDeleteConfirmationButtonForRowAtIndexPath:(NSIndexPath *)indexPath {
+    return @"Remove";
+}
+
 - (UITableViewCellEditingStyle)tableView:(UITableView *)tableView editingStyleForRowAtIndexPath:(NSIndexPath *)indexPath {
     return [self tableView:tableView canEditRowAtIndexPath:indexPath] ? UITableViewCellEditingStyleDelete : UITableViewCellEditingStyleNone;
 }
 
-- (BOOL)tableView:(UITableView *)tableView shouldIndentWhileEditingRowAtIndexPath:(NSIndexPath *)indexPath {
-    return indexPath.section == YTQueueSectionItems;
+#pragma mark Hold and drag to reorder
+
+- (NSArray<UIDragItem *> *)tableView:(UITableView *)tableView itemsForBeginningDragSession:(id<UIDragSession>)session atIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section != YTQueueSectionItems || self.items.count < 2) return @[];
+    UIDragItem *item = [[UIDragItem alloc] initWithItemProvider:[[NSItemProvider alloc] init]];
+    item.localObject = indexPath;
+    return @[item];
+}
+
+- (BOOL)tableView:(UITableView *)tableView dragSessionAllowsMoveOperation:(id<UIDragSession>)session {
+    return YES;
+}
+
+- (BOOL)tableView:(UITableView *)tableView dragSessionIsRestrictedToDraggingApplication:(id<UIDragSession>)session {
+    return YES;
+}
+
+- (void)tableView:(UITableView *)tableView dragSessionDidEnd:(id<UIDragSession>)session {
+    dispatch_async(dispatch_get_main_queue(), ^{ [self reloadIfPending]; });
+}
+
+- (BOOL)tableView:(UITableView *)tableView canHandleDropSession:(id<UIDropSession>)session {
+    return session.localDragSession != nil;
+}
+
+- (UITableViewDropProposal *)tableView:(UITableView *)tableView dropSessionDidUpdate:(id<UIDropSession>)session withDestinationIndexPath:(NSIndexPath *)destinationIndexPath {
+    if (!session.localDragSession || (destinationIndexPath && destinationIndexPath.section != YTQueueSectionItems)) {
+        return [[UITableViewDropProposal alloc] initWithDropOperation:UIDropOperationForbidden];
+    }
+    return [[UITableViewDropProposal alloc] initWithDropOperation:UIDropOperationMove intent:UITableViewDropIntentInsertAtDestinationIndexPath];
+}
+
+- (void)tableView:(UITableView *)tableView performDropWithCoordinator:(id<UITableViewDropCoordinator>)coordinator {
+    // Moves inside the list are handled by tableView:moveRowAtIndexPath:toIndexPath:.
+}
+
+- (void)tableView:(UITableView *)tableView dropSessionDidEnd:(id<UIDropSession>)session {
+    dispatch_async(dispatch_get_main_queue(), ^{ [self reloadIfPending]; });
+}
+
+@end
+
+#pragma mark - Settings screen
+
+typedef NS_ENUM(NSInteger, YTQueueSettingsSection) {
+    YTQueueSettingsSectionPlayback = 0,
+    YTQueueSettingsSectionAdding,
+    YTQueueSettingsSectionShowing,
+    YTQueueSettingsSectionClear,
+    YTQueueSettingsSectionCount
+};
+
+typedef NS_ENUM(NSInteger, YTQueueSettingToggle) {
+    YTQueueSettingToggleAutoPlay = 1,
+    YTQueueSettingToggleCopiedLinks,
+    YTQueueSettingToggleShake,
+    YTQueueSettingToggleQueueBar,
+    YTQueueSettingToggleWatchPanel,
+    YTQueueSettingTogglePlayerButton,
+};
+
+@implementation YTQueueSettingsViewController
+
+- (instancetype)init {
+    return [super initWithStyle:UITableViewStyleInsetGrouped];
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"Settings";
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(queueDidChange:) name:YTQueueDidChangeNotification object:nil];
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (void)queueDidChange:(NSNotification *)notification {
+    // Only the Clear row depends on the queue; reloading it keeps the switches from flickering.
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:YTQueueSettingsSectionClear] withRowAnimation:UITableViewRowAnimationNone];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return YTQueueSettingsSectionCount;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    switch (section) {
+        case YTQueueSettingsSectionPlayback: return 1;
+        case YTQueueSettingsSectionAdding: return 3;
+        case YTQueueSettingsSectionShowing: return 4;
+        case YTQueueSettingsSectionClear: return 1;
+        default: return 0;
+    }
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    switch (section) {
+        case YTQueueSettingsSectionPlayback: return @"Playback";
+        case YTQueueSettingsSectionAdding: return @"Adding videos";
+        case YTQueueSettingsSectionShowing: return @"Queue on screen";
+        default: return nil;
+    }
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    switch (section) {
+        case YTQueueSettingsSectionPlayback: return @"When a video ends, the first video in the queue plays next instead of YouTube's autoplay pick.";
+        case YTQueueSettingsSectionAdding: return @"On any video, tap ⋯ or press and hold it, then tap Add to YTQueue.";
+        default: return nil;
+    }
+}
+
+- (UITableViewCell *)cellWithTitle:(NSString *)title symbol:(NSString *)symbol {
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    cell.textLabel.text = title;
+    cell.textLabel.numberOfLines = 0;
+    if (symbol) {
+        cell.imageView.image = [UIImage systemImageNamed:symbol];
+        cell.imageView.tintColor = [UIColor labelColor];
+    }
+    return cell;
+}
+
+- (UITableViewCell *)toggleCellWithTitle:(NSString *)title symbol:(NSString *)symbol tag:(YTQueueSettingToggle)tag on:(BOOL)on {
+    UITableViewCell *cell = [self cellWithTitle:title symbol:symbol];
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    UISwitch *toggle = [[UISwitch alloc] init];
+    toggle.tag = tag;
+    toggle.on = on;
+    [toggle addTarget:self action:@selector(toggleChanged:) forControlEvents:UIControlEventValueChanged];
+    cell.accessoryView = toggle;
+    return cell;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    YTQueueManager *manager = [YTQueueManager sharedManager];
+
+    switch (indexPath.section) {
+        case YTQueueSettingsSectionPlayback:
+            return [self toggleCellWithTitle:@"Play the queue when a video ends" symbol:@"play.circle" tag:YTQueueSettingToggleAutoPlay on:manager.autoPlayEnabled];
+
+        case YTQueueSettingsSectionAdding: {
+            if (indexPath.row == 2) {
+                return [self toggleCellWithTitle:@"Copying a video link adds it" symbol:@"link" tag:YTQueueSettingToggleCopiedLinks on:manager.addCopiedLinksEnabled];
+            }
+            UITableViewCell *cell = [self cellWithTitle:indexPath.row == 0 ? @"Add the video that's playing" : @"Add a copied link"
+                                                 symbol:indexPath.row == 0 ? @"plus.rectangle.on.rectangle" : @"doc.on.clipboard"];
+            cell.textLabel.textColor = self.view.tintColor;
+            cell.imageView.tintColor = self.view.tintColor;
+            return cell;
+        }
+
+        case YTQueueSettingsSectionShowing:
+            switch (indexPath.row) {
+                case 0: return [self toggleCellWithTitle:@"Queue under the video" symbol:@"rectangle.bottomhalf.inset.fill" tag:YTQueueSettingToggleWatchPanel on:manager.showWatchPanelEnabled];
+                case 1: return [self toggleCellWithTitle:@"Queue button on the player" symbol:@"list.bullet" tag:YTQueueSettingTogglePlayerButton on:manager.showPlayerButtonEnabled];
+                case 2: return [self toggleCellWithTitle:@"Queue bar at the bottom" symbol:@"rectangle.bottomthird.inset.fill" tag:YTQueueSettingToggleQueueBar on:manager.showQueueBarEnabled];
+                default: return [self toggleCellWithTitle:@"Shake to open the queue" symbol:@"iphone.radiowaves.left.and.right" tag:YTQueueSettingToggleShake on:manager.shakeToOpenEnabled];
+            }
+
+        default: {
+            UITableViewCell *cell = [self cellWithTitle:@"Clear queue" symbol:nil];
+            cell.textLabel.textAlignment = NSTextAlignmentCenter;
+            BOOL empty = manager.count == 0;
+            cell.textLabel.textColor = empty ? [UIColor tertiaryLabelColor] : [UIColor systemRedColor];
+            cell.selectionStyle = empty ? UITableViewCellSelectionStyleNone : UITableViewCellSelectionStyleDefault;
+            return cell;
+        }
+    }
+}
+
+- (void)toggleChanged:(UISwitch *)toggle {
+    YTQueueManager *manager = [YTQueueManager sharedManager];
+    switch ((YTQueueSettingToggle)toggle.tag) {
+        case YTQueueSettingToggleAutoPlay: manager.autoPlayEnabled = toggle.on; break;
+        case YTQueueSettingToggleCopiedLinks: manager.addCopiedLinksEnabled = toggle.on; break;
+        case YTQueueSettingToggleShake: manager.shakeToOpenEnabled = toggle.on; break;
+        case YTQueueSettingToggleQueueBar: manager.showQueueBarEnabled = toggle.on; break;
+        case YTQueueSettingToggleWatchPanel: manager.showWatchPanelEnabled = toggle.on; break;
+        case YTQueueSettingTogglePlayerButton: manager.showPlayerButtonEnabled = toggle.on; break;
+    }
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    YTQueueManager *manager = [YTQueueManager sharedManager];
+
+    if (indexPath.section == YTQueueSettingsSectionAdding && indexPath.row == 0) {
+        NSDictionary *current = manager.currentVideoProvider ? manager.currentVideoProvider() : nil;
+        NSString *videoId = current[YTQueueItemVideoIdKey];
+        if (videoId.length == 0) {
+            [self showMessage:@"No video is playing right now."];
+        } else if (![manager addVideoId:videoId title:current[YTQueueItemTitleKey]]) {
+            [self showMessage:@"That video is already in the queue."];
+        } else {
+            [self showMessage:@"Added to the queue."];
+        }
+    } else if (indexPath.section == YTQueueSettingsSectionAdding && indexPath.row == 1) {
+        NSString *videoId = [YTQueueManager videoIdFromString:[UIPasteboard generalPasteboard].string];
+        if (!videoId) {
+            [self showMessage:@"The clipboard doesn't hold a YouTube video link."];
+        } else if (![manager addVideoId:videoId title:nil]) {
+            [self showMessage:@"That video is already in the queue."];
+        } else {
+            [self showMessage:@"Added to the queue."];
+        }
+    } else if (indexPath.section == YTQueueSettingsSectionClear) {
+        if (manager.count == 0) return;
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Clear the queue?" message:nil preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Clear" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+            [manager clear];
+        }]];
+        [self presentViewController:alert animated:YES completion:nil];
+    }
+}
+
+- (void)showMessage:(NSString *)message {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:nil message:message preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 @end

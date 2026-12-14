@@ -5,6 +5,7 @@
 NSString *const YTQueueDidChangeNotification = @"YTQueueDidChangeNotification";
 NSString *const YTQueueItemVideoIdKey = @"id";
 NSString *const YTQueueItemTitleKey = @"title";
+NSString *const YTQueueItemAuthorKey = @"author";
 
 static NSString *const kItemsKey = @"YTQueue_items";
 static NSString *const kAutoPlayKey = @"YTQueue_autoPlay";
@@ -27,6 +28,9 @@ static NSString *const kPlayerButtonKey = @"YTQueue_showPlayerButton";
     NSMutableArray<NSDictionary *> *_items;
     NSTimeInterval _pendingSince;
     NSUInteger _pendingAttempts;
+    NSCache<NSString *, UIImage *> *_thumbnails;
+    NSMutableDictionary<NSString *, NSMutableArray *> *_thumbnailWaiters;
+    NSMutableSet<NSString *> *_detailsRequested;
 }
 
 + (instancetype)sharedManager {
@@ -44,6 +48,10 @@ static NSString *const kPlayerButtonKey = @"YTQueue_showPlayerButton";
         [defaults registerDefaults:@{kAutoPlayKey: @YES, kAddCopiedKey: @YES, kShakeKey: @YES, kQueueBarKey: @YES, kWatchPanelKey: @YES, kPlayerButtonKey: @YES}];
 
         _items = [NSMutableArray array];
+        _thumbnails = [[NSCache alloc] init];
+        _thumbnails.countLimit = 120;
+        _thumbnailWaiters = [NSMutableDictionary dictionary];
+        _detailsRequested = [NSMutableSet set];
         NSArray *saved = [defaults arrayForKey:kItemsKey];
         for (id item in saved) {
             if ([item isKindOfClass:[NSDictionary class]] && [item[YTQueueItemVideoIdKey] isKindOfClass:[NSString class]]) {
@@ -100,7 +108,8 @@ static NSString *const kPlayerButtonKey = @"YTQueue_showPlayerButton";
     @synchronized (self) { [_items addObject:item]; }
     [self save];
 
-    if (title.length == 0) [self fetchTitleForVideoId:videoId];
+    // The title from YouTube's menu is kept; the lookup also brings the channel name.
+    [self fetchDetailsIfNeededForVideoId:videoId];
     return YES;
 }
 
@@ -127,6 +136,15 @@ static NSString *const kPlayerButtonKey = @"YTQueue_showPlayerButton";
     [self save];
 }
 
+- (void)shuffle {
+    @synchronized (self) {
+        for (NSUInteger i = _items.count; i > 1; i--) {
+            [_items exchangeObjectAtIndex:i - 1 withObjectAtIndex:arc4random_uniform((uint32_t)i)];
+        }
+    }
+    [self save];
+}
+
 - (NSDictionary *)popNextItem {
     NSDictionary *item;
     @synchronized (self) {
@@ -138,19 +156,72 @@ static NSString *const kPlayerButtonKey = @"YTQueue_showPlayerButton";
     return item;
 }
 
-- (void)setTitle:(NSString *)title forVideoId:(NSString *)videoId {
+- (void)setTitle:(NSString *)title author:(NSString *)author forVideoId:(NSString *)videoId {
     BOOL changed = NO;
     @synchronized (self) {
         for (NSUInteger i = 0; i < _items.count; i++) {
             if ([_items[i][YTQueueItemVideoIdKey] isEqualToString:videoId]) {
                 NSMutableDictionary *item = [_items[i] mutableCopy];
-                item[YTQueueItemTitleKey] = title;
-                _items[i] = item;
-                changed = YES;
+                if (title.length > 0 && [item[YTQueueItemTitleKey] length] == 0) item[YTQueueItemTitleKey] = title;
+                if (author.length > 0) item[YTQueueItemAuthorKey] = author;
+                if (![item isEqualToDictionary:_items[i]]) {
+                    _items[i] = item;
+                    changed = YES;
+                }
             }
         }
     }
     if (changed) [self save];
+}
+
+- (void)fetchDetailsIfNeededForVideoId:(NSString *)videoId {
+    if (videoId.length != 11) return;
+    @synchronized (self) {
+        for (NSDictionary *item in _items) {
+            if ([item[YTQueueItemVideoIdKey] isEqualToString:videoId] &&
+                [item[YTQueueItemTitleKey] length] > 0 && [item[YTQueueItemAuthorKey] length] > 0) return;
+        }
+        if ([_detailsRequested containsObject:videoId]) return;
+        [_detailsRequested addObject:videoId];
+    }
+    [self fetchTitleForVideoId:videoId];
+}
+
+- (UIImage *)cachedThumbnailForVideoId:(NSString *)videoId {
+    return videoId.length > 0 ? [_thumbnails objectForKey:videoId] : nil;
+}
+
+- (void)loadThumbnailForVideoId:(NSString *)videoId completion:(void (^)(UIImage *image))completion {
+    if (videoId.length != 11) { if (completion) completion(nil); return; }
+    UIImage *cached = [_thumbnails objectForKey:videoId];
+    if (cached) { if (completion) completion(cached); return; }
+
+    @synchronized (_thumbnailWaiters) {
+        NSMutableArray *waiters = _thumbnailWaiters[videoId];
+        if (waiters) {
+            if (completion) [waiters addObject:[completion copy]];
+            return;
+        }
+        waiters = [NSMutableArray array];
+        if (completion) [waiters addObject:[completion copy]];
+        _thumbnailWaiters[videoId] = waiters;
+    }
+
+    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"https://i.ytimg.com/vi/%@/mqdefault.jpg", videoId]];
+    NSCache *cache = _thumbnails;
+    NSMutableDictionary *allWaiters = _thumbnailWaiters;
+    [[[NSURLSession sharedSession] dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        UIImage *image = data.length > 0 && !error ? [UIImage imageWithData:data scale:2.0] : nil;
+        if (image) [cache setObject:image forKey:videoId];
+        NSArray *waiters;
+        @synchronized (allWaiters) {
+            waiters = [allWaiters[videoId] copy];
+            [allWaiters removeObjectForKey:videoId];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            for (void (^waiter)(UIImage *) in waiters) waiter(image);
+        });
+    }] resume];
 }
 
 - (void)save {
@@ -178,8 +249,11 @@ static NSString *const kPlayerButtonKey = @"YTQueue_showPlayerButton";
         id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
         if (![json isKindOfClass:[NSDictionary class]]) return;
         NSString *title = json[@"title"];
-        if ([title isKindOfClass:[NSString class]] && title.length > 0) {
-            [weakSelf setTitle:title forVideoId:videoId];
+        NSString *author = json[@"author_name"];
+        if (![title isKindOfClass:[NSString class]]) title = nil;
+        if (![author isKindOfClass:[NSString class]]) author = nil;
+        if (title.length > 0 || author.length > 0) {
+            [weakSelf setTitle:title author:author forVideoId:videoId];
         }
     }] resume];
 }

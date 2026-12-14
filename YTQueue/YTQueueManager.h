@@ -9,6 +9,7 @@ extern NSString *const YTQueueDidChangeNotification;
 // Each queue item is a dictionary with these keys.
 extern NSString *const YTQueueItemVideoIdKey; // NSString, 11 characters
 extern NSString *const YTQueueItemTitleKey;   // NSString, may be missing until the title is fetched
+extern NSString *const YTQueueItemAuthorKey;  // NSString, the channel name, may be missing until it is fetched
 
 @interface YTQueueManager : NSObject
 
@@ -35,6 +36,13 @@ extern NSString *const YTQueueItemTitleKey;   // NSString, may be missing until 
 - (void)playItemAtIndex:(NSUInteger)index;
 - (void)moveItemFromIndex:(NSUInteger)fromIndex toIndex:(NSUInteger)toIndex;
 - (void)clear;
+// Puts the queued videos in a random order.
+- (void)shuffle;
+// Looks up the title and channel name of a queued video that lacks them (once per launch).
+- (void)fetchDetailsIfNeededForVideoId:(NSString *)videoId;
+// Video thumbnails from YouTube's image server, kept in memory. The completion runs on the main thread.
+- (nullable UIImage *)cachedThumbnailForVideoId:(NSString *)videoId;
+- (void)loadThumbnailForVideoId:(NSString *)videoId completion:(void (^)(UIImage * _Nullable image))completion;
 - (nullable NSDictionary *)popNextItem;
 - (BOOL)containsVideoId:(NSString *)videoId;
 
