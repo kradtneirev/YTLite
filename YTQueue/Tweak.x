@@ -423,10 +423,14 @@ static void ytq_collectFromNode(id node, NSMutableSet *ids, NSUInteger *budget) 
 }
 
 // The watch page player has its own menus (quality, speed...), so touches on its controls don't count.
-// Videos listed under the player still do.
+// Videos listed under the player still do, and so do video lists shown on top of the player, like
+// "More videos" in fullscreen: a list (collection or table view) is reached before the player's overlay.
 static BOOL ytq_isInMainPlayer(UIView *view) {
     for (UIView *ancestor = view; ancestor; ancestor = ancestor.superview) {
+        if ([ancestor isKindOfClass:[UICollectionView class]] || [ancestor isKindOfClass:[UITableView class]]) return NO;
         NSString *name = NSStringFromClass([ancestor class]);
+        if ([name containsString:@"CollectionView"] || [name containsString:@"Engagement"]
+            || [name containsString:@"RelatedVideos"] || [name containsString:@"Endscreen"]) return NO;
         if ([name containsString:@"MainAppVideoPlayerOverlay"] ||
             [name containsString:@"MainAppControlsOverlay"]) return YES;
     }
@@ -469,7 +473,16 @@ static id ytq_queueActionForSheet(id sheet) {
     if (![actionClass respondsToSelector:@selector(actionWithTitle:iconImage:style:handler:)]) return nil;
 
     NSString *videoId = ytq_videoIdForRecentTouch();
-    if (!videoId) return nil;
+    if (!videoId) {
+        UIView *touched = ytq_touchedView;
+        NSMutableArray *names = [NSMutableArray array];
+        for (UIView *ancestor = touched; ancestor && names.count < 8; ancestor = ancestor.superview) {
+            [names addObject:NSStringFromClass([ancestor class])];
+        }
+        [[YTQueueManager sharedManager] logEvent:[NSString stringWithFormat:@"menu %@: no video found (%@)",
+            NSStringFromClass([sheet class]), [names componentsJoinedByString:@" < "]]];
+        return nil;
+    }
     ytq_touchTime = 0;
 
     return [actionClass actionWithTitle:@"Add to YTQueue" iconImage:ytq_menuIcon() style:0 handler:^(YTActionSheetAction *action) {

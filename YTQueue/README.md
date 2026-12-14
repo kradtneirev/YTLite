@@ -3,7 +3,7 @@
 A small video queue for the YouTube iOS app. It is its own tweak, so it works next to YouTube Plus 6.x (whose source isn't in this repo) or on its own.
 
 ## What it does
-- **Add to queue:** on any video in a feed, search or the list under the player, tap ⋯ or press and hold it, then tap **Add to YTQueue**. Copying a video's link also adds it. The queue's Settings can also add the video that's playing.
+- **Add to queue:** on any video in a feed, search, the list under the player or "More videos" in fullscreen, tap ⋯ or press and hold it, then tap **Add to YTQueue**. Copying a video's link also adds it. The queue's Settings can also add the video that's playing.
 - **Play next:** when a video on the watch page ends, the first queued video opens, instead of YouTube's autoplay pick. While the queue has videos, YouTube's "Play next" end screen and its countdown don't start: the queued video opens right away, also when you drag the timeline to the end or have scrolled down to the videos below. Ads, Shorts, feed previews and live streams are skipped.
 - **Queue bar:** while the queue has videos, a bar above the tab bar (and above the mini player) shows how many are queued and what's next. Tap it to open the queue, or tap ⏭ to play the next video now.
 - **Under the video:** on the watch page, a Queue row sits right under the player with the next video. Tap it to open the queue panel, or tap ⏭ to play the next one.
